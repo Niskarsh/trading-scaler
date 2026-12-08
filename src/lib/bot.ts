@@ -23,6 +23,8 @@ import { backstopInfo } from './backstop';
  */
 
 export const MAX_PER_DAY = Number(process.env.BOT_MAX_PER_DAY ?? 2);
+/** how old the order lists read by a status call may be for place() to use them */
+const PREREAD_MS = 5000;
 const MAX_NOTIONAL = Number(process.env.BOT_MAX_NOTIONAL ?? 75_000);
 const hm = (s: string | undefined, d: number) => { const m = /^(\d{1,2}):(\d{2})$/.exec(s ?? ''); return m ? Number(m[1]) * 60 + Number(m[2]) : d; };
 const FROM = hm(process.env.BOT_FROM, 9 * 60 + 30), TO = hm(process.env.BOT_TO, 11 * 60 + 5);
@@ -47,7 +49,13 @@ export async function place(token: string, orders: BotOrder[]) {
   const now = istNow();
   const placed: { symbol: string; correlationId: string; orderId?: string; orderStatus?: string; error?: string }[] = [];
   if (now.min < FROM || now.min > TO) return orders.map((o) => ({ symbol: o.symbol, correlationId: o.correlationId, error: `outside the bot's hours (${process.env.BOT_FROM ?? '09:30'}-${process.env.BOT_TO ?? '11:05'} IST)` }));
-  const [sup, ord] = await Promise.all([superOrders(token), orderList(token)]);
+  // (8 Dec 2026) the order lists tradereye's status call read just before the close (at most PREREAD_MS old, and only if
+  // nothing was placed since): the guards below run on them instead of reading Dhan again at the close (~0.3-0.5 s).
+  // Only this server places bot orders, and every place() drops the kept lists, so nothing they count can be missing.
+  const kept = shared.preread && Date.now() - shared.preread.at <= PREREAD_MS ? shared.preread : null;
+  shared.preread = null;
+  const [sup, ord] = kept ? [kept.sup, kept.ord] : await Promise.all([superOrders(token), orderList(token)]);
+  if (kept) log(`place: guards on the order lists read ${((Date.now() - kept.at) / 1000).toFixed(1)} s ago (before the close)`);
   const today: { correlationId?: string; orderId: string; orderStatus: string; filledQty?: number; omsErrorDescription?: string }[] = [...sup.filter(isBot), ...ord.filter(isBotEntry)];
   let used = today.filter(counts).length;
   const pairs = !/^super$/i.test(process.env.BOT_ORDERS ?? '');
@@ -88,7 +96,10 @@ export async function place(token: string, orders: BotOrder[]) {
 }
 
 export async function status(token: string) {
+  const at = Date.now();
   const [list, ord, pos] = await Promise.all([superOrders(token), orderList(token), positions(token)]);
+  // kept for a place() in the next few seconds (tradereye reads status 3 s before each close)
+  shared.preread = { at, sup: list, ord };
   const bot = list.filter(isBot), plain = ord.filter(isBotEntry);
   const ids = new Set([...bot, ...plain].map((o) => String(o.securityId)));
   // a plain entry's stop / target: its te-s / te-t orders on that stock, shown as the legs a super order would have
