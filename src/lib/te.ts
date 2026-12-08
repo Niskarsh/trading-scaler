@@ -1,5 +1,6 @@
 import { createDecipheriv, createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
+import type { PlainOrder, SuperOrder } from './dhanBot';
 
 /**
  * The bridge from tradereye (its Algo Live page). Every call arrives sealed with AES-256-GCM under a key derived from
@@ -29,11 +30,13 @@ interface Shared {
   /** order actions Dhan refused once: never retried by themselves (no loops) */
   failed: Set<string>;
   /** Algo Live entries waiting to fill: once filled, their stop and target are placed (src/lib/slmStops.ts) */
-  pending: Map<string, { correlationId: string; symbol: string; side: 'BUY' | 'SELL'; stop: number; target: number }>;
+  pending: Map<string, { correlationId: string; symbol: string; side: 'BUY' | 'SELL'; stop: number; target: number; adr?: number }>;
   /** super-order legs ('<orderId>:<leg>') cancelled through this server: Dhan keeps listing a cancelled leg as PENDING, so they are treated as gone */
   goneLegs: Set<string>;
   /** when a stop / target pair was placed on a stock (a fresh pair is not taken for "position closed" while the position list catches up) */
   pairAt: Map<string, number>;
+  /** (8 Dec 2026) the order lists the last status call read, for the next place() within a few seconds (src/lib/bot.ts) */
+  preread?: { at: number; sup: SuperOrder[]; ord: PlainOrder[] } | null;
 }
 const g = globalThis as unknown as { __te?: Shared };
 export const shared: Shared = (g.__te ??= { token: null, tokenAt: 0, seen: new Map(), squaredOff: null, squaring: false, log: [], exiting: new Set(), slm: new Map(), failed: new Set(), pending: new Map(), pairAt: new Map(), goneLegs: new Set() });
