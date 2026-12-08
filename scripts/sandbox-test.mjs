@@ -32,12 +32,19 @@ async function step(name, expect, f) {
   return r;
 }
 
-const stop = tick(px * 1.01), lim = tick(stop * 1.005), target = tick(px * 0.98);
+const stop = tick(px * 1.01), lim = tick(stop * 1.01), target = tick(px * 0.98);
 console.log(`sandbox, security ${sid}, price ${px}: short 1, stop ${stop} (limit ${lim}), target ${target}\n`);
 
 await step('market SELL 1 (open a short)', 'OK', () => call('POST', '/orders', order({ correlationId: 'sbx-entry', transactionType: 'SELL', orderType: 'MARKET', quantity: 1 })));
+// 8 Dec 2026: the Algo Live entry is now a LIMIT, immediate-or-cancel, priced so it cannot chase (far above: will not fill)
+await step(`IOC limit SELL 1 at ${tick(px * 1.05)} (the no-chase entry; too high to fill: must end CANCELLED / EXPIRED)`, 'OK', () => call('POST', '/orders', order({ correlationId: 'sbx-ioc', transactionType: 'SELL', orderType: 'LIMIT', validity: 'IOC', quantity: 1, price: tick(px * 1.05) })));
+// how wide may a stop's gap be? (a quarter of a daily range can be 2-4% of the price) Dhan's answer decides the fallback
+for (const pct of [2, 3, 5]) {
+  const r = await step(`stop-limit BUY trigger ${stop} with a ${pct}% gap (limit ${tick(stop * (1 + pct / 100))}): does Dhan take it?`, '?', () => call('POST', '/orders', order({ correlationId: `te-s-sbx${pct}`, transactionType: 'BUY', orderType: 'STOP_LOSS', quantity: 1, triggerPrice: stop, price: tick(stop * (1 + pct / 100)) })));
+  if (r.ok && r.j?.orderId) await call('DELETE', `/orders/${r.j.orderId}`);
+}
 await step('SL-M BUY with price 0 (what failed on 13 Nov: DH-906?)', 'REFUSED', () => call('POST', '/orders', order({ correlationId: 'sbx-slm', transactionType: 'BUY', orderType: 'STOP_LOSS_MARKET', quantity: 1, triggerPrice: stop })));
-const sl = await step(`stop-limit BUY trigger ${stop} limit ${lim} (what Add stop now sends)`, 'OK', () => call('POST', '/orders', order({ correlationId: 'te-s-sbx', transactionType: 'BUY', orderType: 'STOP_LOSS', quantity: 1, triggerPrice: stop, price: lim })));
+const sl = await step(`stop-limit BUY trigger ${stop} limit ${lim} (1% gap: the narrowest Add stop now sends)`, 'OK', () => call('POST', '/orders', order({ correlationId: 'te-s-sbx', transactionType: 'BUY', orderType: 'STOP_LOSS', quantity: 1, triggerPrice: stop, price: lim })));
 const tg = await step(`target LIMIT BUY at ${target}`, 'OK', () => call('POST', '/orders', order({ correlationId: 'te-t-sbx', transactionType: 'BUY', orderType: 'LIMIT', quantity: 1, price: target })));
 const slId = sl.j?.orderId, tgId = tg.j?.orderId;
 if (slId) {
@@ -53,4 +60,4 @@ console.log('\norder book now:');
 for (const o of Array.isArray(list.j) ? list.j : []) console.log(`  ${o.orderId} ${o.transactionType} ${o.orderType} ${o.orderStatus} qty ${o.quantity} price ${o.price} trigger ${o.triggerPrice} ${o.correlationId ?? ''}`);
 
 console.log('\nsummary:');
-for (const r of results) console.log(`  ${r.got === r.expect ? 'as expected' : 'UNEXPECTED '}  ${r.got.padEnd(7)} ${r.step}`);
+for (const r of results) console.log(`  ${r.expect === '?' ? 'to learn   ' : r.got === r.expect ? 'as expected' : 'UNEXPECTED '}  ${r.got.padEnd(7)} ${r.step}`);

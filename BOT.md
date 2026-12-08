@@ -9,7 +9,10 @@ server's fixed IP.
   without the secret can read it (it carries your Dhan token) or forge one. Calls older than a minute, or replayed, are
   refused. Actions: `ping`, `place`, `status`, `squareoff`, `killstatus`, `killswitch`, and for tradereye's Charts page
   `book`, `clearall`, `flatten`, `move`, `cancel` (below).
-- **Orders**: shorts only, INTRADAY, NSE. A plain market entry (correlationId `te-<date>-<symbol>`); once it fills,
+- **Orders**: shorts only, INTRADAY, NSE. A plain entry (correlationId `te-<date>-<symbol>`): from 8 Dec 2026, when
+  tradereye sends `limitPrice`, a LIMIT there, immediate-or-cancel (a short sells at that price or higher, or not at
+  all: it never chases a price that already ran); otherwise a market order (Dhan turns it into a protected limit). An
+  entry that did not fill does not take one of the day's places. Once it fills,
   its stop and target go in as a pair (below). If the order stream is not connected it falls back to a Dhan super
   order (entry, stop and target together); `BOT_ORDERS=super` forces that.
 - **Guards on this server** (whatever tradereye asks):
@@ -28,8 +31,11 @@ server's fixed IP.
   at market (never while a stop or target is still live: it says which); `move` moves a stop / target / limit (a
   dragged line, or Break-even); `cancel` cancels one order (the ✕ on its line); `addstop` (below). None of them opens
   a new position. Logic: `src/lib/symbolOrders.ts`.
-- **Stop / target pairs** (`src/lib/slmStops.ts`): a stop-limit at the exchange (trigger at the stop, limit
-  `STOP_LIMIT_BUFFER_PCT`, 0.5%, past it: Dhan's API refuses a stop without a limit price, DH-906) plus a target
+- **Stop / target pairs** (`src/lib/slmStops.ts`): a stop-limit at the exchange (trigger at the stop; Dhan's API
+  refuses a stop without a limit price, DH-906) plus a target. The limit's gap past the trigger (8 Dec 2026): a quarter
+  of the stock's usual daily range when Algo Live sends it, never under `STOP_LIMIT_BUFFER_PCT` (default **1%**); if
+  Dhan refuses that as too far, 1%, then 0.5% (`src/lib/stopRules.ts`). A wider gap costs nothing on a normal stop (it
+  fills at the best price there is); it only decides how far a spike can jump past it. Plus a target
   LIMIT. Algo Live's trades get one when the entry fills; the Charts page's **Add stop** adds one (at Algo Live's
   levels) to an open position that has no stop. Dragging the stop line or Break-even moves trigger and limit together.
 - **One-cancels-the-other, from Dhan's order stream** (`src/lib/orderStream.ts`, `wss://api-order-update.dhan.co`):
@@ -38,6 +44,18 @@ server's fixed IP.
   up); the pair's quantity follows the open quantity. Nothing ever cancels a stop while its position is open, and an
   action Dhan refuses is logged once and never retried by itself (13 Nov 2026: a stop was cancelled before its
   replacement existed, and a refused cancel looped). Needs Node 22+ (built-in WebSocket). Check with `node -v`.
+- **Stuck-stop backstop** (`src/lib/backstop.ts`, rules in `src/lib/stopRules.ts`): a stop of this server's that is
+  TRIGGERED but not filled, or whose limit the price is already past, for 2 s or more, means the position is closed at
+  once (cancel every order of the stock, then buy / sell back: the same code as Flatten). It looks on every order-stream
+  message (a stop triggering raises one) and on the 20 s check, then every 0.5-1 s while a stop is stuck or the price is
+  past a trigger; prices from Dhan's LTP call (at most 1 a second, only while such a stop is open).
+  `BACKSTOP_MODE`: `watch` (default: logs and alerts "would have closed it", acts on nothing), `on` (acts), `off`.
+  Each stop is acted on once; an exit that fails is alerted ("CLOSE IT IN DHAN NOW"), never retried in a loop.
+  Alerts go to your phone through ntfy when `NTFY_TOPIC` is set (install the ntfy app, subscribe to the same topic; make
+  the topic long and random, it is the only lock).
+  **Proving it with real money, 1 share**: `scripts/stuck-stop-test.mjs` (instructions inside). Switch to
+  `BACKSTOP_MODE=on` only after watch mode has shown no false alarms; then run the 1-share test until it has closed a
+  stuck stop at least 3 times. Pure rules are tested with `npm test` (8 Dec Chemplast replayed, among others).
 - **Sandbox test**: `scripts/sandbox-test.mjs` runs these order calls against Dhan's sandbox (instructions inside).
 - **Everything else** (your existing pages and APIs) now asks for a password (HTTP Basic: user `UI_USER`, default
   `nik`, password `UI_PASSWORD`).
@@ -54,6 +72,10 @@ server's fixed IP.
    TE_SHARED_SECRET=<the secret>
    UI_PASSWORD=<a password for the pages>
    DHAN_CLIENT_ID=<your Dhan client id>
+   # optional (8 Dec 2026): the stuck-stop backstop and its phone alerts
+   BACKSTOP_MODE=watch          # watch (default) | on | off
+   NTFY_TOPIC=<long random name> # the ntfy app on your phone subscribes to the same name
+   STOP_LIMIT_BUFFER_PCT=1      # the smallest stop gap, % of the trigger (default 1)
    ```
 3. On Vercel (tradereye → Settings → Environment Variables), add the same `TE_SHARED_SECRET` and
    `TRADING_SCALER_URL=http://<EC2 address>:3000`. Then redeploy tradereye.

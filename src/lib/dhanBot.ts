@@ -90,11 +90,11 @@ export function modifySuperLeg(token: string, orderId: string, leg: 'STOP_LOSS_L
     : { dhanClientId: clientIdOf(token), orderId, legName: leg, targetPrice: price });
 }
 
-/** a plain LIMIT order (the target of an Add-stop pair) */
-export function limitOrder(token: string, o: { securityId: string; side: 'BUY' | 'SELL'; qty: number; price: number; correlationId: string; productType?: string }) {
+/** a plain LIMIT order (the target of an Add-stop pair; IOC for an Algo Live entry that must not chase the price) */
+export function limitOrder(token: string, o: { securityId: string; side: 'BUY' | 'SELL'; qty: number; price: number; correlationId: string; productType?: string; validity?: 'DAY' | 'IOC' }) {
   return req<{ orderId: string; orderStatus: string }>(token, 'POST', '/orders', {
     dhanClientId: clientIdOf(token), correlationId: o.correlationId, transactionType: o.side, exchangeSegment: 'NSE_EQ', productType: o.productType ?? 'INTRADAY',
-    orderType: 'LIMIT', validity: 'DAY', securityId: String(o.securityId), quantity: o.qty, disclosedQuantity: 0, price: o.price, triggerPrice: 0, afterMarketOrder: false,
+    orderType: 'LIMIT', validity: o.validity ?? 'DAY', securityId: String(o.securityId), quantity: o.qty, disclosedQuantity: 0, price: o.price, triggerPrice: 0, afterMarketOrder: false,
   });
 }
 
@@ -105,4 +105,17 @@ export function stopLimitOrder(token: string, o: { securityId: string; side: 'BU
     dhanClientId: clientIdOf(token), correlationId: o.correlationId, transactionType: o.side, exchangeSegment: 'NSE_EQ', productType: o.productType ?? 'INTRADAY',
     orderType: 'STOP_LOSS', validity: 'DAY', securityId: String(o.securityId), quantity: o.qty, disclosedQuantity: 0, price: o.price, triggerPrice: o.trigger, afterMarketOrder: false,
   });
+}
+
+/**
+ * Last traded prices (Dhan's Market Quote API, part of the Data API plan; at most 1 call a second). Used only by the
+ * backstop, only while a stop it manages is open. Returns securityId -> price (missing when Dhan has none).
+ */
+export async function ltp(token: string, securityIds: string[]): Promise<Map<string, number>> {
+  const out = new Map<string, number>();
+  if (!securityIds.length) return out;
+  const r = await req<{ data?: { NSE_EQ?: Record<string, { last_price?: number }> } }>(token, 'POST', '/marketfeed/ltp',
+    { NSE_EQ: securityIds.map((s) => Number(s)) }, { 'client-id': clientIdOf(token) });
+  for (const [sid, v] of Object.entries(r?.data?.NSE_EQ ?? {})) if (Number(v?.last_price) > 0) out.set(String(sid), Number(v.last_price));
+  return out;
 }

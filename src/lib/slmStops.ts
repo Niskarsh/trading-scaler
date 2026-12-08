@@ -1,12 +1,17 @@
 import { cancelLeg, cancelOrder, limitOrder, modifyOrder, orderList, positions, stopLimitOrder, superOrders, type PlainOrder, type Position } from './dhanBot';
 import { istNow, log, markGone, shared } from './te';
+import { isRangeRefusal, stopLimits } from './stopRules';
+import { backstopLook } from './backstop';
 
 /**
  * Stop / target PAIRS: a stop-limit at the exchange plus a target LIMIT, for
  *  - Algo Live trades: the entry is a plain market order; once it fills, its stop and target go in (placePair), and
  *  - the Charts page's Add stop: a pair for a position already open.
  * Dhan's API takes no stop without a limit price (13 Nov 2026: an SL-M with price 0 was refused, DH-906), so the stop's
- * limit sits STOP_LIMIT_BUFFER_PCT (0.5%) past its trigger: once triggered it fills at the best price up to there.
+ * limit sits past its trigger: once triggered it fills at the best price up to there. The gap (8 Dec 2026, after a 0.5%
+ * gap was jumped): a quarter of the stock's usual daily range when Algo Live sends it, never under STOP_LIMIT_BUFFER_PCT
+ * (default 1%); if Dhan refuses it as too far, the next narrower one (src/lib/stopRules.ts stopLimits). A stop that is
+ * still left unfilled is closed by the backstop (src/lib/backstop.ts).
  * Dragging the stop line (or Break-even) moves trigger and limit together (dhanBot modifyOrder keeps the gap).
  *
  * syncPairs runs (one at a time) when Dhan's order stream says an order changed, and every 20 s straight from Dhan while
@@ -23,17 +28,14 @@ import { istNow, log, markGone, shared } from './te';
 
 const OPEN = ['PENDING', 'TRANSIT', 'PART_TRADED', 'TRIGGERED'];
 const FRESH_MS = 15_000;
-export const BUFFER_PCT = () => Number(process.env.STOP_LIMIT_BUFFER_PCT ?? 0.5);
+export const BUFFER_PCT = () => { const v = Number(process.env.STOP_LIMIT_BUFFER_PCT ?? 1); return Number.isFinite(v) && v > 0 ? v : 1; };
 const isOurStop = (o: PlainOrder) => /STOP_LOSS/.test(o.orderType) && (o.correlationId ?? '').startsWith('te-s') && OPEN.includes(o.orderStatus);
 const isOurTarget = (o: PlainOrder) => o.orderType === 'LIMIT' && (o.correlationId ?? '').startsWith('te-t') && OPEN.includes(o.orderStatus);
 const left = (o: PlainOrder) => o.remainingQuantity || o.quantity;
 const tick = (v: number) => Number((Math.round(v * 20) / 20).toFixed(2));
 
-/** the limit of a stop-limit: BUFFER_PCT past the trigger, on the side that fills */
-export const stopLimitPrice = (trigger: number, side: 'BUY' | 'SELL') => {
-  const b = BUFFER_PCT() / 100;
-  return Number((side === 'BUY' ? Math.ceil((trigger * (1 + b)) / 0.05) * 0.05 : Math.floor((trigger * (1 - b)) / 0.05) * 0.05).toFixed(2));
-};
+/** the limit of a stop-limit with no daily range known: BUFFER_PCT past the trigger, on the side that fills */
+export const stopLimitPrice = (trigger: number, side: 'BUY' | 'SELL') => stopLimits(trigger, side, BUFFER_PCT())[0];
 
 /** runs an order action once: if Dhan refused it, it is logged and never tried again by itself */
 async function once(key: string, what: string, f: () => Promise<unknown>): Promise<boolean> {
@@ -43,15 +45,28 @@ async function once(key: string, what: string, f: () => Promise<unknown>): Promi
 }
 
 /** places a stop and / or a target (whichever is given) closing `qty` of a position; returns what was placed and what Dhan refused */
-export async function placePair(token: string, o: { securityId: string; side: 'BUY' | 'SELL'; qty: number; stop?: number; target?: number; productType?: string; why: string }) {
+export async function placePair(token: string, o: { securityId: string; side: 'BUY' | 'SELL'; qty: number; stop?: number; target?: number; productType?: string; why: string; adr?: number }) {
   const date = istNow().date.replace(/-/g, ''), sid = o.securityId, done: string[] = [], errors: string[] = [];
   shared.pairAt.set(sid, Date.now());
-  if (o.stop) try {
-    const st = tick(o.stop), lim = stopLimitPrice(st, o.side);
-    await stopLimitOrder(token, { securityId: sid, side: o.side, qty: o.qty, trigger: st, price: lim, productType: o.productType, correlationId: `te-s${date}-${sid}-${Date.now() % 10000}`.slice(0, 30) });
-    done.push(`stop ${o.side} ${o.qty} at ${st} (fills up to ${lim})`);
-    shared.slm.set(sid, st);
-  } catch (e) { errors.push(`STOP NOT PLACED: ${(e as Error).message}. The position has no stop: add one on the chart or in Dhan`); }
+  if (o.stop) {
+    // widest gap first; a refusal for the gap being too far tries the next narrower one (a refused order was never placed)
+    const st = tick(o.stop), lims = stopLimits(st, o.side, BUFFER_PCT(), o.adr);
+    let placed = false, last = '';
+    for (const [i, lim] of lims.entries()) {
+      try {
+        await stopLimitOrder(token, { securityId: sid, side: o.side, qty: o.qty, trigger: st, price: lim, productType: o.productType, correlationId: `te-s${date}-${sid}-${(Date.now() + i) % 10000}`.slice(0, 30) });
+        done.push(`stop ${o.side} ${o.qty} at ${st} (fills up to ${lim})`);
+        shared.slm.set(sid, st);
+        placed = true;
+        break;
+      } catch (e) {
+        last = (e as Error).message;
+        if (!isRangeRefusal(last) || i === lims.length - 1) break;
+        log(`pair ${sid}: Dhan refused the stop's limit ${lim} (${last}); trying ${lims[i + 1]}`);
+      }
+    }
+    if (!placed) errors.push(`STOP NOT PLACED: ${last}. The position has no stop: add one on the chart or in Dhan`);
+  }
   if (o.target) {
     try {
       await limitOrder(token, { securityId: sid, side: o.side, qty: o.qty, price: tick(o.target), productType: o.productType, correlationId: `te-t${date}-${sid}-${Date.now() % 10000}`.slice(0, 30) });
@@ -76,6 +91,8 @@ async function syncOnce(token: string): Promise<number> {
   const [ord, pos] = await Promise.all([orderList(token), positions(token)]);
   const posOf = (sid: string, dir: number) => pos.find((x: Position) => String(x.securityId) === sid && x.netQty && Math.sign(x.netQty) === dir);
   let again = 0;
+  // the stuck-stop backstop looks at the same reads (it runs on its own: an exit it makes must not hold up this sync)
+  void backstopLook(token, ord, pos).catch((e) => log(`backstop: ${(e as Error).message}`));
 
   // Algo Live entries that filled: their pair goes in (once)
   for (const [sid, w] of [...shared.pending]) {
@@ -85,7 +102,7 @@ async function syncOnce(token: string): Promise<number> {
     if (!filled) { if (['REJECTED', 'CANCELLED', 'EXPIRED'].includes(e.orderStatus)) { shared.pending.delete(sid); log(`entry ${w.symbol}: ${e.orderStatus}${e.omsErrorDescription ? ` (${e.omsErrorDescription})` : ''}, no stop needed`); } continue; }
     const p = posOf(sid, w.side === 'SELL' ? -1 : 1);
     shared.pending.delete(sid); // before placing: a second sync must never place a second pair
-    await placePair(token, { securityId: sid, side: w.side === 'SELL' ? 'BUY' : 'SELL', qty: p ? Math.abs(p.netQty) : filled, stop: w.stop, target: w.target, productType: e.productType, why: `Algo Live ${w.symbol} entry filled ${filled}` });
+    await placePair(token, { securityId: sid, side: w.side === 'SELL' ? 'BUY' : 'SELL', qty: p ? Math.abs(p.netQty) : filled, stop: w.stop, target: w.target, productType: e.productType, adr: w.adr, why: `Algo Live ${w.symbol} entry filled ${filled}` });
     again = Math.max(again, FRESH_MS);
   }
 

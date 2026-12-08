@@ -29,7 +29,7 @@ interface Shared {
   /** order actions Dhan refused once: never retried by themselves (no loops) */
   failed: Set<string>;
   /** Algo Live entries waiting to fill: once filled, their stop and target are placed (src/lib/slmStops.ts) */
-  pending: Map<string, { correlationId: string; symbol: string; side: 'BUY' | 'SELL'; stop: number; target: number }>;
+  pending: Map<string, { correlationId: string; symbol: string; side: 'BUY' | 'SELL'; stop: number; target: number; adr?: number }>;
   /** super-order legs ('<orderId>:<leg>') cancelled through this server: Dhan keeps listing a cancelled leg as PENDING, so they are treated as gone */
   goneLegs: Set<string>;
   /** when a stop / target pair was placed on a stock (a fresh pair is not taken for "position closed" while the position list catches up) */

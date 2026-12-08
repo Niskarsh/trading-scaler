@@ -1,8 +1,9 @@
-import { BOT_PREFIX, cancelLeg, cancelOrder, marketOrder, orderList, placeShort, positions, superOrders, type PlainOrder, type SuperOrder } from './dhanBot';
+import { BOT_PREFIX, cancelLeg, cancelOrder, limitOrder, marketOrder, orderList, placeShort, positions, superOrders, type PlainOrder, type SuperOrder } from './dhanBot';
 import { exitNow } from './symbolOrders';
 import { syncSoon } from './orderStream';
 import { syncPairs } from './slmStops';
 import { istNow, log, shared } from './te';
+import { backstopInfo } from './backstop';
 
 /**
  * The tradereye bot's orders, with the server's own guards (whatever tradereye asks):
@@ -12,7 +13,9 @@ import { istNow, log, shared } from './te';
  *    BOT_MAX_NOTIONAL (₹75,000) of stock;
  *  - whatever is still open at 15:15 is closed (src/instrumentation.ts), and on demand.
  *
- * How a trade is placed (13 Nov 2026 on): a plain market entry; once it fills, its stop (a stop-limit at the exchange,
+ * How a trade is placed (13 Nov 2026 on): a plain entry (8 Dec 2026 on, when tradereye sends `limitPrice`: a LIMIT
+ * at that price, immediate-or-cancel, so it never chases a price that already ran: a short sells there or higher, or
+ * not at all; without it, a market order, which Dhan turns into a limit with market price protection); once it fills, its stop (a stop-limit at the exchange,
  * its limit STOP_LIMIT_BUFFER_PCT past the trigger) and target (a LIMIT) go in as a pair that cancel each other
  * (src/lib/slmStops.ts: looked at straight after the entry, on Dhan's order-stream messages, and every 20 s from Dhan
  * directly while a trade is managed, so a dropped stream only slows it). A super order's stop leg goes out as a limit
@@ -26,10 +29,17 @@ const FROM = hm(process.env.BOT_FROM, 9 * 60 + 30), TO = hm(process.env.BOT_TO, 
 const OPEN = ['PENDING', 'TRANSIT', 'PART_TRADED'];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-export interface BotOrder { symbol: string; securityId: string; qty: number; targetPrice: number; stopLossPrice: number; correlationId: string }
+export interface BotOrder {
+  symbol: string; securityId: string; qty: number; targetPrice: number; stopLossPrice: number; correlationId: string;
+  /** (8 Dec 2026) the worst price the entry may fill at: a short sells at this or higher, immediate-or-cancel */
+  limitPrice?: number;
+  /** (8 Dec 2026) the stock's usual daily range (₹): sizes the gap between the stop's trigger and its limit */
+  adr?: number;
+}
 
 const isBot = (o: SuperOrder) => (o.correlationId ?? '').startsWith(BOT_PREFIX);
-const counts = (o: { orderStatus: string; filledQty?: number }) => !['REJECTED', 'CANCELLED'].includes(o.orderStatus) || (o.filledQty ?? 0) > 0;
+// an immediate-or-cancel entry that did not fill ends CANCELLED or EXPIRED: it does not take one of the day's places
+const counts = (o: { orderStatus: string; filledQty?: number }) => !['REJECTED', 'CANCELLED', 'EXPIRED'].includes(o.orderStatus) || (o.filledQty ?? 0) > 0;
 /** a bot entry placed as a plain order (te-<date>-<symbol>; te-s / te-t are its stop and target) */
 const isBotEntry = (o: PlainOrder) => /^te-\d{8}-/.test(o.correlationId ?? '');
 
@@ -47,14 +57,17 @@ export async function place(token: string, orders: BotOrder[]) {
     if (dup) { placed.push({ ...r, orderId: dup.orderId, orderStatus: dup.orderStatus, error: dup.orderStatus === 'REJECTED' ? dup.omsErrorDescription ?? 'rejected' : undefined }); continue; }
     if (!o.correlationId.startsWith(BOT_PREFIX) || o.correlationId.length > 30) { placed.push({ ...r, error: 'bad correlationId' }); continue; }
     if (!(o.qty > 0 && Number.isInteger(o.qty)) || !(o.stopLossPrice > o.targetPrice) || o.targetPrice <= 0) { placed.push({ ...r, error: 'bad order (qty, stop above target for a short)' }); continue; }
+    if (o.limitPrice !== undefined && !(o.limitPrice > o.targetPrice && o.limitPrice < o.stopLossPrice)) { placed.push({ ...r, error: `bad entry limit ${o.limitPrice} (must be between the target and the stop)` }); continue; }
     if (o.qty * o.stopLossPrice > MAX_NOTIONAL) { placed.push({ ...r, error: `position ₹${Math.round(o.qty * o.stopLossPrice)} is above BOT_MAX_NOTIONAL ₹${MAX_NOTIONAL}` }); continue; }
     if (used >= MAX_PER_DAY) { placed.push({ ...r, error: `the day's ${MAX_PER_DAY} bot orders are taken` }); continue; }
     try {
       let x: { orderId: string; orderStatus: string };
       if (pairs) {
         // the stop and target wait for the fill (src/lib/slmStops.ts); registered BEFORE the order goes out
-        shared.pending.set(String(o.securityId), { correlationId: o.correlationId, symbol: o.symbol, side: 'SELL', stop: o.stopLossPrice, target: o.targetPrice });
-        x = await marketOrder(token, { securityId: o.securityId, side: 'SELL', qty: o.qty, correlationId: o.correlationId });
+        shared.pending.set(String(o.securityId), { correlationId: o.correlationId, symbol: o.symbol, side: 'SELL', stop: o.stopLossPrice, target: o.targetPrice, adr: o.adr && o.adr > 0 ? o.adr : undefined });
+        x = o.limitPrice
+          ? await limitOrder(token, { securityId: o.securityId, side: 'SELL', qty: o.qty, price: Number((Math.ceil(o.limitPrice / 0.05 - 1e-9) * 0.05).toFixed(2)), correlationId: o.correlationId, validity: 'IOC' })
+          : await marketOrder(token, { securityId: o.securityId, side: 'SELL', qty: o.qty, correlationId: o.correlationId });
         syncSoon();
         // a market entry normally fills at once: look straight away rather than wait for the stream
         setTimeout(() => { void syncPairs(token).catch(() => 0); }, 1500);
@@ -63,7 +76,7 @@ export async function place(token: string, orders: BotOrder[]) {
         log(`(order stream not connected: ${o.symbol} placed as a super order)`);
       }
       used++;
-      log(`placed ${o.symbol} short ${o.qty} stop ${o.stopLossPrice} target ${o.targetPrice} -> ${x.orderId} ${x.orderStatus}`);
+      log(`placed ${o.symbol} short ${o.qty}${o.limitPrice ? ` at ${o.limitPrice} or better (IOC)` : ' at market'} stop ${o.stopLossPrice} target ${o.targetPrice} -> ${x.orderId} ${x.orderStatus}`);
       placed.push({ ...r, orderId: x.orderId, orderStatus: x.orderStatus, error: x.orderStatus === 'REJECTED' ? 'rejected by Dhan' : undefined });
     } catch (e) {
       shared.pending.delete(String(o.securityId));
@@ -93,7 +106,7 @@ export async function status(token: string) {
       })),
     ],
     positions: pos.filter((p) => ids.has(String(p.securityId)) && p.productType === 'INTRADAY').map((p) => ({ symbol: p.tradingSymbol ?? '', securityId: String(p.securityId), netQty: p.netQty, realized: p.realizedProfit ?? 0, unrealized: p.unrealizedProfit ?? 0 })),
-    squaredOffAt: shared.squaredOff, maxPerDay: MAX_PER_DAY,
+    squaredOffAt: shared.squaredOff, maxPerDay: MAX_PER_DAY, backstop: backstopInfo(),
   };
 }
 
