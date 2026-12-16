@@ -1,3 +1,5 @@
+import { tickNear } from './stopRules';
+
 /**
  * The few Dhan calls the tradereye bot needs (orders go out from this server: Dhan only takes orders from its fixed IP).
  * Bot orders carry a correlationId starting "te-", so they are told apart from anything placed by hand.
@@ -73,10 +75,10 @@ export const orderList = (token: string) => req<PlainOrder[]>(token, 'GET', '/or
 export const cancelOrder = (token: string, orderId: string) => req<unknown>(token, 'DELETE', `/orders/${orderId}`);
 
 /** change an ordinary order's price (a stop moves its trigger; a stop-limit moves both by the same amount) */
-export function modifyOrder(token: string, o: PlainOrder, newPrice: number, qty?: number) {
+export function modifyOrder(token: string, o: PlainOrder, newPrice: number, qty?: number, tick?: number) {
   const isStop = /STOP_LOSS/.test(o.orderType);
   const trigger = isStop ? newPrice : 0;
-  const price = o.orderType === 'STOP_LOSS' ? Math.round((newPrice + ((o.price ?? 0) - (o.triggerPrice ?? 0))) * 20) / 20 : isStop ? 0 : newPrice;
+  const price = o.orderType === 'STOP_LOSS' ? tickNear(newPrice + ((o.price ?? 0) - (o.triggerPrice ?? 0)), tick) : isStop ? 0 : newPrice;
   return req<{ orderId: string; orderStatus: string }>(token, 'PUT', `/orders/${o.orderId}`, {
     dhanClientId: clientIdOf(token), orderId: o.orderId, orderType: o.orderType, legName: o.legName ?? '', quantity: qty ?? (o.remainingQuantity || o.quantity),
     price, disclosedQuantity: o.disclosedQuantity ?? 0, triggerPrice: trigger, validity: o.validity ?? 'DAY',

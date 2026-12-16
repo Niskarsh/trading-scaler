@@ -24,10 +24,11 @@ export const dynamic = 'force-dynamic';
  *              (limit) is missing, as a pair cancelling each other through the order stream (src/lib/orderStream.ts)
  *   move       { securityId, id, price }: move a stop / target / limit (a dragged line, or break-even)
  *   cancel     { securityId, id }: cancel one order (the ✕ on its line)
+ * addstop and move also take the stock's `tick` (₹): prices go out as multiples of it (none = what was sent before, or 0.05).
  * The token is kept in memory only (for the 15:15 square-off), never written anywhere or logged.
  */
 export async function POST(req: Request) {
-  const m = accept<{ action: string; token: string; orders?: BotOrder[]; securityId?: string; id?: string; price?: number; stop?: number; target?: number }>(await req.json().catch(() => null));
+  const m = accept<{ action: string; token: string; orders?: BotOrder[]; securityId?: string; id?: string; price?: number; stop?: number; target?: number; tick?: number }>(await req.json().catch(() => null));
   if (typeof m === 'string') { log(`refused a call: ${m}`); return NextResponse.json({ error: `refused: ${m}` }, { status: 401 }); }
   if (!m.token) return NextResponse.json({ error: 'no Dhan token' }, { status: 400 });
   shared.token = m.token; shared.tokenAt = Date.now();
@@ -44,9 +45,9 @@ export async function POST(req: Request) {
         if (m.action === 'book') return NextResponse.json(await book(m.token, sid));
         if (m.action === 'clearall') return NextResponse.json(await clearAll(m.token, sid));
         if (m.action === 'flatten') return NextResponse.json(await flatten(m.token, sid));
-        if (m.action === 'addstop') return NextResponse.json(await addStop(m.token, sid, m.stop ? Number(m.stop) : undefined, m.target ? Number(m.target) : undefined));
+        if (m.action === 'addstop') return NextResponse.json(await addStop(m.token, sid, m.stop ? Number(m.stop) : undefined, m.target ? Number(m.target) : undefined, m.tick));
         if (!m.id) return NextResponse.json({ error: 'need an order id' }, { status: 400 });
-        if (m.action === 'move') return NextResponse.json(await moveOrder(m.token, sid, m.id, Number(m.price)));
+        if (m.action === 'move') return NextResponse.json(await moveOrder(m.token, sid, m.id, Number(m.price), m.tick));
         return NextResponse.json(await cancelOne(m.token, sid, m.id));
       }
       case 'killstatus': return NextResponse.json({ status: (await killSwitchStatus(m.token)).killSwitchStatus ?? '' });

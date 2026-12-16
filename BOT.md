@@ -56,6 +56,15 @@ server's fixed IP.
   **Proving it with real money, 1 share**: `scripts/stuck-stop-test.mjs` (instructions inside). Switch to
   `BACKSTOP_MODE=on` only after watch mode has shown no false alarms; then run the 1-share test until it has closed a
   stuck stop at least 3 times. Pure rules are tested with `npm test` (8 Dec Chemplast replayed, among others).
+- **Tick sizes** (16 Dec 2026, after KANOHAR's entry at 935.35 was rejected, `EXCH:16283`): NSE fixes a stock's tick for a
+  whole month from its close on the last trading day of the month before, so a stock at ₹935 can be on a 0.10 tick.
+  tradereye sends the stock's `tick` with each order, Add SL / TP and drag when it is coarser than 0.05; every price sent for
+  it (entry, stop, the stop's limit, target, moves) is a multiple of it. Nothing sent = the last one known, else 0.05.
+- **Rejected stops and targets** (`checkRejected` in `src/lib/slmStops.ts`): Dhan takes an order first and the exchange can
+  reject it a moment later. ~2 s after placing one, and on every sync, Dhan's order book is asked. Rejected for its tick:
+  placed once more on the next coarser tick, never a third time. Rejected for anything else: not sent again. Either way an
+  alert goes to ntfy (when `NTFY_TOPIC` is set), the log, and tradereye's Algo Live page (`alerts` in `status`).
+  `npm test` runs all of this against a pretend Dhan (`tests/dhanSim.test.ts`; needs Node 22.15+).
 - **Sandbox test**: `scripts/sandbox-test.mjs` runs these order calls against Dhan's sandbox (instructions inside).
 - **Everything else** (your existing pages and APIs) now asks for a password (HTTP Basic: user `UI_USER`, default
   `nik`, password `UI_PASSWORD`).

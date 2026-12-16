@@ -1,5 +1,6 @@
 import { cancelLeg, cancelOrder, marketOrder, modifyOrder, modifySuperLeg, orderList, positions, superOrders, type PlainOrder, type Position, type SuperOrder } from './dhanBot';
-import { istNow, log, markGone, shared } from './te';
+import { istNow, legChanged, log, markGone, setTick, shared, tickOf } from './te';
+import { tickNear } from './stopRules';
 import { placePair } from './slmStops';
 
 /**
@@ -158,7 +159,8 @@ export async function exitNow(token: string, securityId: string, why: string): P
  * already has one of the kind asked for: read from Dhan at the moment of the click (super orders, order book, positions).
  * Placed as a pair with whatever is there (src/lib/slmStops.ts).
  */
-export async function addStop(token: string, securityId: string, stop?: number, target?: number) {
+export async function addStop(token: string, securityId: string, stop?: number, target?: number, tick?: number) {
+  setTick(securityId, tick);
   const b = bookOf(securityId, await load(token, securityId));
   const p = b.position;
   if (!p) throw new Error('no open position on this stock');
@@ -181,6 +183,8 @@ export async function addStop(token: string, securityId: string, stop?: number, 
 
 /** Clear all: cancel every working order of the stock (the position, if any, is left as it is) */
 export async function clearAll(token: string, securityId: string) {
+  // whatever was rejected just before is not put back either
+  for (const [id, l] of shared.legs) if (l.securityId === securityId) shared.legs.delete(id);
   const { left, errors } = await cancelAll(token, securityId);
   // he took the stop away himself: an Algo Live SL-M is not put back
   if (shared.slm.has(securityId)) shared.slm.set(securityId, 0);
@@ -196,9 +200,10 @@ export async function flatten(token: string, securityId: string) {
 }
 
 /** move one working order (a dragged line, or break-even) */
-export async function moveOrder(token: string, securityId: string, id: string, price: number) {
+export async function moveOrder(token: string, securityId: string, id: string, price: number, tick?: number) {
+  setTick(securityId, tick);
   if (!(price > 0) || !Number.isFinite(price)) throw new Error('bad price');
-  const p = Math.round(price * 20) / 20; // NSE tick 0.05
+  const p = tickNear(price, tickOf(securityId)); // the stock's own tick
   const [kind, orderId, leg] = id.split(':');
   if (kind === 'super') {
     if (leg !== 'STOP_LOSS_LEG' && leg !== 'TARGET_LEG') throw new Error('only a stop or target leg can be moved');
@@ -209,7 +214,8 @@ export async function moveOrder(token: string, securityId: string, id: string, p
     const { plain } = await load(token, securityId);
     const o = plain.find((x) => String(x.orderId) === orderId);
     if (!o) throw new Error('that order is not open on this stock any more');
-    await modifyOrder(token, o, p);
+    legChanged(orderId);
+    await modifyOrder(token, o, p, undefined, tickOf(securityId));
   } else throw new Error('unknown order');
   log(`move ${id} (${securityId}) to ${p}`);
   await sleep(600);
