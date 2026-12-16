@@ -4,7 +4,7 @@
  * Run it on the EC2 machine (Dhan only takes orders from its IP):
  *
  *   DHAN_SANDBOX_TOKEN=<sandbox access token> DHAN_SANDBOX_CLIENT_ID=<sandbox client id> \
- *     node scripts/sandbox-test.mjs <securityId> <price near the market>
+ *     node scripts/sandbox-test.mjs <securityId> <price near the market> [tick, default 0.05]
  *
  * e.g. node scripts/sandbox-test.mjs 1333 1650
  * It never touches https://api.dhan.co (real account): only https://sandbox.dhan.co.
@@ -14,7 +14,8 @@ const BASE = 'https://sandbox.dhan.co/v2';
 const token = process.env.DHAN_SANDBOX_TOKEN, clientId = process.env.DHAN_SANDBOX_CLIENT_ID;
 const [sid, px] = [process.argv[2], Number(process.argv[3])];
 if (!token || !clientId || !sid || !(px > 0)) { console.error('usage: DHAN_SANDBOX_TOKEN=… DHAN_SANDBOX_CLIENT_ID=… node scripts/sandbox-test.mjs <securityId> <price>'); process.exit(1); }
-const tick = (v) => Number((Math.round(v * 20) / 20).toFixed(2));
+const TICK = Number(process.argv[4] ?? 0.05), per = 100 / Math.round(TICK * 100);
+const tick = (v) => Number((Math.round(v * per) / per).toFixed(2));
 
 async function call(method, path, body) {
   const r = await fetch(`${BASE}${path}`, { method, headers: { 'access-token': token, 'client-id': clientId, 'Content-Type': 'application/json', Accept: 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -43,6 +44,9 @@ for (const pct of [2, 3, 5]) {
   const r = await step(`stop-limit BUY trigger ${stop} with a ${pct}% gap (limit ${tick(stop * (1 + pct / 100))}): does Dhan take it?`, '?', () => call('POST', '/orders', order({ correlationId: `te-s-sbx${pct}`, transactionType: 'BUY', orderType: 'STOP_LOSS', quantity: 1, triggerPrice: stop, price: tick(stop * (1 + pct / 100)) })));
   if (r.ok && r.j?.orderId) await call('DELETE', `/orders/${r.j.orderId}`);
 }
+// 16 Dec 2026: a price off the stock's tick (EXCH:16283 on the real account). Refused at once, or taken and then REJECTED
+// in the order book printed at the end? trading-scaler handles both.
+if (TICK > 0.05) await step(`target LIMIT BUY at ${(target + 0.05).toFixed(2)} (OFF the ${TICK} tick)`, '?', () => call('POST', '/orders', order({ correlationId: 'te-t-sbxoff', transactionType: 'BUY', orderType: 'LIMIT', quantity: 1, price: Number((target + 0.05).toFixed(2)) })));
 await step('SL-M BUY with price 0 (what failed on 13 Nov: DH-906?)', 'REFUSED', () => call('POST', '/orders', order({ correlationId: 'sbx-slm', transactionType: 'BUY', orderType: 'STOP_LOSS_MARKET', quantity: 1, triggerPrice: stop })));
 const sl = await step(`stop-limit BUY trigger ${stop} limit ${lim} (1% gap: the narrowest Add stop now sends)`, 'OK', () => call('POST', '/orders', order({ correlationId: 'te-s-sbx', transactionType: 'BUY', orderType: 'STOP_LOSS', quantity: 1, triggerPrice: stop, price: lim })));
 const tg = await step(`target LIMIT BUY at ${target}`, 'OK', () => call('POST', '/orders', order({ correlationId: 'te-t-sbx', transactionType: 'BUY', orderType: 'LIMIT', quantity: 1, price: target })));

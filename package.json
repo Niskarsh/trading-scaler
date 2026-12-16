@@ -7,7 +7,7 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "node --test tests/*.test.ts",
+    "test": "node --experimental-transform-types --no-warnings --test tests/*.test.ts",
     "deploy": "next build && pm2 reload ecosystem.config.js --env production"
   },
   "dependencies": {

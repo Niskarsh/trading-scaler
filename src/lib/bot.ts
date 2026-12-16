@@ -2,7 +2,8 @@ import { BOT_PREFIX, cancelLeg, cancelOrder, limitOrder, marketOrder, orderList,
 import { exitNow } from './symbolOrders';
 import { syncSoon } from './orderStream';
 import { syncPairs } from './slmStops';
-import { istNow, log, shared } from './te';
+import { istNow, log, setTick, shared, tickOf } from './te';
+import { tickUp } from './stopRules';
 import { backstopInfo } from './backstop';
 
 /**
@@ -37,6 +38,8 @@ export interface BotOrder {
   limitPrice?: number;
   /** (8 Dec 2026) the stock's usual daily range (₹): sizes the gap between the stop's trigger and its limit */
   adr?: number;
+  /** (16 Dec 2026) the stock's tick (₹): every price sent for it is a multiple of it (none = the last one known, else 0.05) */
+  tick?: number;
 }
 
 const isBot = (o: SuperOrder) => (o.correlationId ?? '').startsWith(BOT_PREFIX);
@@ -68,13 +71,14 @@ export async function place(token: string, orders: BotOrder[]) {
     if (o.limitPrice !== undefined && !(o.limitPrice > o.targetPrice && o.limitPrice < o.stopLossPrice)) { placed.push({ ...r, error: `bad entry limit ${o.limitPrice} (must be between the target and the stop)` }); continue; }
     if (o.qty * o.stopLossPrice > MAX_NOTIONAL) { placed.push({ ...r, error: `position ₹${Math.round(o.qty * o.stopLossPrice)} is above BOT_MAX_NOTIONAL ₹${MAX_NOTIONAL}` }); continue; }
     if (used >= MAX_PER_DAY) { placed.push({ ...r, error: `the day's ${MAX_PER_DAY} bot orders are taken` }); continue; }
+    setTick(o.securityId, o.tick);
     try {
       let x: { orderId: string; orderStatus: string };
       if (pairs) {
         // the stop and target wait for the fill (src/lib/slmStops.ts); registered BEFORE the order goes out
         shared.pending.set(String(o.securityId), { correlationId: o.correlationId, symbol: o.symbol, side: 'SELL', stop: o.stopLossPrice, target: o.targetPrice, adr: o.adr && o.adr > 0 ? o.adr : undefined });
         x = o.limitPrice
-          ? await limitOrder(token, { securityId: o.securityId, side: 'SELL', qty: o.qty, price: Number((Math.ceil(o.limitPrice / 0.05 - 1e-9) * 0.05).toFixed(2)), correlationId: o.correlationId, validity: 'IOC' })
+          ? await limitOrder(token, { securityId: o.securityId, side: 'SELL', qty: o.qty, price: tickUp(o.limitPrice, tickOf(o.securityId)), correlationId: o.correlationId, validity: 'IOC' })
           : await marketOrder(token, { securityId: o.securityId, side: 'SELL', qty: o.qty, correlationId: o.correlationId });
         syncSoon();
         // a market entry normally fills at once: look straight away rather than wait for the stream
@@ -118,6 +122,7 @@ export async function status(token: string) {
     ],
     positions: pos.filter((p) => ids.has(String(p.securityId)) && p.productType === 'INTRADAY').map((p) => ({ symbol: p.tradingSymbol ?? '', securityId: String(p.securityId), netQty: p.netQty, realized: p.realizedProfit ?? 0, unrealized: p.unrealizedProfit ?? 0 })),
     squaredOffAt: shared.squaredOff, maxPerDay: MAX_PER_DAY, backstop: backstopInfo(),
+    alerts: shared.alerts.filter((a) => istNow(a.at).date === istNow().date),
   };
 }
 

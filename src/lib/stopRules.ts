@@ -10,11 +10,24 @@
  *     position at once, as a stop hit always should.
  */
 
+/**
+ * The NSE tick most of his stocks have, and what is used when tradereye sends none. NSE fixes each stock's tick for a
+ * whole month from its close on the last trading day of the month before: up to ₹1,000 -> 0.05, up to ₹5,000 -> 0.10, ...
+ * 16 Dec 2026: KANOHAR closed November at 1,013.30, so at ~935 it still traded in steps of 0.10, and an entry at 935.35
+ * was rejected (EXCH:16283). So every price takes the stock's own tick (tradereye sends it).
+ */
 export const TICK = 0.05;
+/** NSE's ticks, finest first: each is a multiple of every one before it, so a price on a coarser tick is always valid on a finer one */
+export const NSE_TICKS = [0.01, 0.05, 0.1, 0.5, 1, 5];
 const r2 = (v: number) => Number(v.toFixed(2));
-/** up / down to the NSE tick */
-export const tickUp = (v: number) => r2(Math.ceil(v / TICK - 1e-9) * TICK);
-export const tickDown = (v: number) => r2(Math.floor(v / TICK + 1e-9) * TICK);
+/** a tick as received: one of NSE's, or undefined */
+export const validTick = (v: unknown): number | undefined => NSE_TICKS.find((t) => Math.abs(t - Number(v)) < 1e-6);
+/** the next coarser tick (undefined after the coarsest) */
+export const coarserTick = (t: number): number | undefined => NSE_TICKS.find((x) => x > t + 1e-9);
+/** up / down / to the nearest price the stock trades at */
+export const tickUp = (v: number, tick = TICK) => r2(Math.ceil(v / tick - 1e-9) * tick);
+export const tickDown = (v: number, tick = TICK) => r2(Math.floor(v / tick + 1e-9) * tick);
+export const tickNear = (v: number, tick = TICK) => { const per = 100 / Math.round(tick * 100); return r2(Math.round(v * per) / per); };
 
 /** a quarter of the usual daily range */
 export const ADR_SHARE = 0.25;
@@ -22,19 +35,19 @@ export const ADR_SHARE = 0.25;
 export const NARROWEST_PCT = 0.5;
 
 /** the limit of a stop-limit `gap` rupees past the trigger, on the side that fills (a BUY stop's limit is above it) */
-export const limitAt = (trigger: number, side: 'BUY' | 'SELL', gap: number) => (side === 'BUY' ? tickUp(trigger + gap) : tickDown(trigger - gap));
+export const limitAt = (trigger: number, side: 'BUY' | 'SELL', gap: number, tick = TICK) => (side === 'BUY' ? tickUp(trigger + gap, tick) : tickDown(trigger - gap, tick));
 
 /**
  * The limits to try for a stop, widest first: max(pct% of the trigger, ADR_SHARE x adr), then pct%, then NARROWEST_PCT%.
  * Dhan refuses a limit too far from its trigger ("beyond permissible range"); placePair then tries the next one.
  * Always distinct and always on the filling side of the trigger.
  */
-export function stopLimits(trigger: number, side: 'BUY' | 'SELL', pct: number, adr?: number): number[] {
+export function stopLimits(trigger: number, side: 'BUY' | 'SELL', pct: number, adr?: number, tick = TICK): number[] {
   const p = Number.isFinite(pct) && pct > 0 ? pct : 1;
   const gaps = [Math.max((p / 100) * trigger, adr && adr > 0 ? ADR_SHARE * adr : 0), (p / 100) * trigger, (NARROWEST_PCT / 100) * trigger];
   const out: number[] = [];
   for (const g of gaps) {
-    const lim = limitAt(trigger, side, Math.max(g, TICK));
+    const lim = limitAt(trigger, side, Math.max(g, tick), tick);
     if (!out.includes(lim)) out.push(lim);
   }
   return out;
@@ -42,6 +55,29 @@ export function stopLimits(trigger: number, side: 'BUY' | 'SELL', pct: number, a
 
 /** does Dhan's refusal say the limit is too far from the trigger (so a narrower one may be taken)? */
 export const isRangeRefusal = (msg: string) => /permissible|range|LPP|price band|circuit|protection/i.test(msg);
+
+/** does the refusal say the price is not on the stock's tick? ("EXCH:16283:The order price is not multiple of the tick size.") */
+export const isTickRefusal = (msg: string) => /16283|tick ?size/i.test(msg);
+
+/** a stop or target this server sent: kept until it is finished, so one the exchange rejects AFTER Dhan took it is noticed */
+export interface PlacedLeg {
+  kind: 'stop' | 'target'; securityId: string; side: 'BUY' | 'SELL';
+  /** the price asked for, before rounding to the tick */
+  want: number; tick: number; at: number;
+  /** it is already the second try, or it was changed since: never sent again */
+  retried: boolean;
+  productType?: string; adr?: number;
+}
+/**
+ * What to do about a stop / target the exchange rejected:
+ *  - 'drop'   nothing to protect (position closed, he removed the stop himself) or another one is already there;
+ *  - 'retry'  the price was off the stock's tick: placed once more on the next coarser tick;
+ *  - 'alert'  anything else, or the second try was rejected too: he is told, nothing is sent.
+ */
+export function rejectedLeg(leg: PlacedLeg, s: { reason: string; open: boolean; covered: boolean; removed: boolean }): 'drop' | 'retry' | 'alert' {
+  if (!s.open || s.covered || s.removed) return 'drop';
+  return isTickRefusal(s.reason) && !leg.retried && coarserTick(leg.tick) ? 'retry' : 'alert';
+}
 
 /** a stop as the backstop sees it */
 export interface StopView {

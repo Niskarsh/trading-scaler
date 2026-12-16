@@ -1,6 +1,7 @@
 import { createDecipheriv, createHash } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { PlainOrder, SuperOrder } from './dhanBot';
+import { TICK, validTick, type PlacedLeg } from './stopRules';
 
 /**
  * The bridge from tradereye (its Algo Live page). Every call arrives sealed with AES-256-GCM under a key derived from
@@ -37,15 +38,33 @@ interface Shared {
   pairAt: Map<string, number>;
   /** (8 Dec 2026) the order lists the last status call read, for the next place() within a few seconds (src/lib/bot.ts) */
   preread?: { at: number; sup: SuperOrder[]; ord: PlainOrder[] } | null;
+  /** (16 Dec 2026) securityId -> its tick in rupees, as tradereye last sent it (none = 0.05) */
+  ticks: Map<string, number>;
+  /** (16 Dec 2026) orderId -> a stop / target sent and not finished yet (src/lib/slmStops.ts checkRejected) */
+  legs: Map<string, PlacedLeg>;
+  /** (16 Dec 2026) what he must see (a rejected stop / target), shown by tradereye too */
+  alerts: { at: number; msg: string }[];
 }
 const g = globalThis as unknown as { __te?: Shared };
-export const shared: Shared = (g.__te ??= { token: null, tokenAt: 0, seen: new Map(), squaredOff: null, squaring: false, log: [], exiting: new Set(), slm: new Map(), failed: new Set(), pending: new Map(), pairAt: new Map(), goneLegs: new Set() });
+export const shared: Shared = (g.__te ??= { token: null, tokenAt: 0, seen: new Map(), squaredOff: null, squaring: false, log: [], exiting: new Set(), slm: new Map(), failed: new Set(), pending: new Map(), pairAt: new Map(), goneLegs: new Set(), ticks: new Map(), legs: new Map(), alerts: [] });
 shared.exiting ??= new Set();
 shared.slm ??= new Map();
 shared.failed ??= new Set();
 shared.pending ??= new Map();
 shared.pairAt ??= new Map();
 shared.goneLegs ??= new Set();
+shared.ticks ??= new Map();
+shared.legs ??= new Map();
+shared.alerts ??= [];
+
+/** a stop / target already at the exchange is being changed: if Dhan then shows it REJECTED, the first version may still be
+ * live, so it is only alerted, never sent again (two live stops could open a new position) */
+export function legChanged(orderId: string) { const l = shared.legs.get(String(orderId)); if (l) l.retried = true; }
+
+/** the stock's tick: what tradereye sent, else 0.05 */
+export const tickOf = (securityId: string) => shared.ticks.get(String(securityId)) ?? TICK;
+/** keeps a tick tradereye sent (anything that is not an NSE tick is ignored) */
+export function setTick(securityId: string, tick: unknown) { const t = validTick(tick); if (t) shared.ticks.set(String(securityId), t); }
 
 /** today's cancelled super-order legs survive a restart (Dhan keeps listing them as PENDING): .te-gone-legs.json */
 const GONE_FILE = '.te-gone-legs.json';
