@@ -21,6 +21,15 @@ export function openSealed<T>(secret: string, s: Sealed): T & { ts: number; nonc
   return JSON.parse(Buffer.concat([d.update(Buffer.from(s.data, 'base64')), d.final()]).toString('utf8'));
 }
 
+export interface Owed {
+  symbol: string; side: 'BUY' | 'SELL'; qty: number; stop?: number; target?: number; productType?: string; adr?: number; at: number;
+  /** the position was in Dhan's list at least once: when it is not any more, it was closed */
+  seen: boolean;
+  /** tries so far of the one being placed, and when the next may go */
+  tries: number; next: number;
+}
+/** something only he can fix now: shown over the whole Algo Live page until it is fixed */
+export interface Danger { securityId: string; symbol: string; kind: 'stop' | 'target' | 'leftover'; price?: number; correlationId?: string; reason: string; at: number }
 /** state shared by the route and the 15:15 timer (one Node process under pm2; globalThis survives separate bundles) */
 interface Shared {
   token: string | null; tokenAt: number; seen: Map<string, number>; squaredOff: string | null; squaring: boolean; log: string[];
@@ -31,7 +40,13 @@ interface Shared {
   /** order actions Dhan refused once: never retried by themselves (no loops) */
   failed: Set<string>;
   /** Algo Live entries waiting to fill: once filled, their stop and target are placed (src/lib/slmStops.ts) */
-  pending: Map<string, { correlationId: string; symbol: string; side: 'BUY' | 'SELL'; stop: number; target: number; adr?: number }>;
+  pending: Map<string, { correlationId: string; symbol: string; side: 'BUY' | 'SELL'; stop: number; target: number; adr?: number; at?: number }>;
+  /** (21 Dec 2026) filled Algo Live entries whose stop and / or target is not in yet: kept until it is, or the position is gone */
+  owed: Map<string, Owed>;
+  /** '<securityId>:<kind>' -> what he must fix by hand (src/lib/danger.ts) */
+  danger: Map<string, Danger>;
+  /** securityId -> today's Algo Live trade on it, for the warning's one-tap buttons */
+  levels: Map<string, { symbol: string; correlationId: string; stop: number; target: number }>;
   /** super-order legs ('<orderId>:<leg>') cancelled through this server: Dhan keeps listing a cancelled leg as PENDING, so they are treated as gone */
   goneLegs: Set<string>;
   /** when a stop / target pair was placed on a stock (a fresh pair is not taken for "position closed" while the position list catches up) */
@@ -46,11 +61,14 @@ interface Shared {
   alerts: { at: number; msg: string }[];
 }
 const g = globalThis as unknown as { __te?: Shared };
-export const shared: Shared = (g.__te ??= { token: null, tokenAt: 0, seen: new Map(), squaredOff: null, squaring: false, log: [], exiting: new Set(), slm: new Map(), failed: new Set(), pending: new Map(), pairAt: new Map(), goneLegs: new Set(), ticks: new Map(), legs: new Map(), alerts: [] });
+export const shared: Shared = (g.__te ??= { token: null, tokenAt: 0, seen: new Map(), squaredOff: null, squaring: false, log: [], exiting: new Set(), slm: new Map(), failed: new Set(), pending: new Map(), owed: new Map(), danger: new Map(), levels: new Map(), pairAt: new Map(), goneLegs: new Set(), ticks: new Map(), legs: new Map(), alerts: [] });
 shared.exiting ??= new Set();
 shared.slm ??= new Map();
 shared.failed ??= new Set();
 shared.pending ??= new Map();
+shared.owed ??= new Map();
+shared.danger ??= new Map();
+shared.levels ??= new Map();
 shared.pairAt ??= new Map();
 shared.goneLegs ??= new Set();
 shared.ticks ??= new Map();

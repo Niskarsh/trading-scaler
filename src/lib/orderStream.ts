@@ -88,7 +88,7 @@ export function startBackstop() {
   g2.__teBackstop = setInterval(() => {
     const t = new Date(Date.now() + 19800_000), m = t.getUTCHours() * 60 + t.getUTCMinutes(), wd = t.getUTCDay();
     if (wd === 0 || wd === 6 || m < 9 * 60 + 15 || m > 15 * 60 + 30) return;
-    if (!shared.token || (!shared.pairAt.size && !shared.pending.size)) return;
+    if (!shared.token || (!shared.pairAt.size && !shared.pending.size && !shared.owed.size)) return;
     if (Date.now() - st.lastSync < 15_000) return; // the stream just did it
     void sync();
   }, 20_000);

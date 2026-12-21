@@ -2,6 +2,7 @@ import { cancelLeg, cancelOrder, marketOrder, modifyOrder, modifySuperLeg, order
 import { istNow, legChanged, log, markGone, setTick, shared, tickOf } from './te';
 import { tickNear } from './stopRules';
 import { placePair } from './slmStops';
+import { clearDanger, setDanger } from './danger';
 
 /**
  * One stock's orders and position, for tradereye's chart buttons (Flatten, Clear all, Break-even, Add stop, dragging an
@@ -128,6 +129,7 @@ async function cancelAll(token: string, securityId: string): Promise<{ left: Loa
 export async function exitNow(token: string, securityId: string, why: string): Promise<{ done: string[]; errors: string[] }> {
   if (shared.exiting.has(securityId)) return { done: [], errors: ['already being closed'] };
   shared.exiting.add(securityId);
+  shared.owed.delete(securityId); // a stop still being tried is not wanted any more
   const done: string[] = [], errors: string[] = [];
   try {
     const { left, errors: cancelErrors } = await cancelAll(token, securityId);
@@ -145,9 +147,14 @@ export async function exitNow(token: string, securityId: string, why: string): P
         const still = (await positions(token)).find((x) => String(x.securityId) === securityId && x.netQty);
         if (still) errors.push(`market ${side.toLowerCase()} sent, but ${Math.abs(still.netQty)} is still open (Dhan holds API market orders as a protected limit): check it in Dhan`);
         else done.push(`${side === 'BUY' ? 'bought back' : 'sold'} ${qty} at market`);
-      } catch (e) { errors.push(`market order refused: ${(e as Error).message}`); }
+      } catch (e) {
+        errors.push(`market order refused: ${(e as Error).message}`);
+        // its stop is cancelled by now: he must see this
+        setDanger(securityId, 'stop', `Could not close it (${(e as Error).message}) and its stop is already cancelled`, p.tradingSymbol);
+      }
     }
   } finally { shared.exiting.delete(securityId); }
+  if (!errors.length) clearDanger(securityId);
   shared.slm.delete(securityId);
   log(`exit ${securityId} (${why}): ${done.join(', ') || 'nothing closed'}${errors.length ? ` · errors: ${errors.join('; ')}` : ''}`);
   return { done, errors };
@@ -183,7 +190,8 @@ export async function addStop(token: string, securityId: string, stop?: number, 
 
 /** Clear all: cancel every working order of the stock (the position, if any, is left as it is) */
 export async function clearAll(token: string, securityId: string) {
-  // whatever was rejected just before is not put back either
+  // whatever was rejected or still being tried just before is not put back either
+  shared.owed.delete(securityId);
   for (const [id, l] of shared.legs) if (l.securityId === securityId) shared.legs.delete(id);
   const { left, errors } = await cancelAll(token, securityId);
   // he took the stop away himself: an Algo Live SL-M is not put back

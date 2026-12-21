@@ -1,10 +1,11 @@
-import { BOT_PREFIX, cancelLeg, cancelOrder, limitOrder, marketOrder, orderList, placeShort, positions, superOrders, type PlainOrder, type SuperOrder } from './dhanBot';
+import { BOT_PREFIX, cancelLeg, cancelOrder, isUnclear, limitOrder, marketOrder, orderList, placeShort, positions, superOrders, type PlainOrder, type SuperOrder } from './dhanBot';
 import { exitNow } from './symbolOrders';
 import { syncSoon } from './orderStream';
 import { syncPairs } from './slmStops';
 import { istNow, log, setTick, shared, tickOf } from './te';
 import { tickUp } from './stopRules';
 import { backstopInfo } from './backstop';
+import { dangers } from './danger';
 
 /**
  * The tradereye bot's orders, with the server's own guards (whatever tradereye asks):
@@ -62,6 +63,7 @@ export async function place(token: string, orders: BotOrder[]) {
   const today: { correlationId?: string; orderId: string; orderStatus: string; filledQty?: number; omsErrorDescription?: string }[] = [...sup.filter(isBot), ...ord.filter(isBotEntry)];
   let used = today.filter(counts).length;
   const pairs = !/^super$/i.test(process.env.BOT_ORDERS ?? '');
+  let sent = false;
   for (const o of orders) {
     const r = { symbol: o.symbol, correlationId: o.correlationId };
     const dup = today.find((x) => x.correlationId === o.correlationId);
@@ -76,13 +78,13 @@ export async function place(token: string, orders: BotOrder[]) {
       let x: { orderId: string; orderStatus: string };
       if (pairs) {
         // the stop and target wait for the fill (src/lib/slmStops.ts); registered BEFORE the order goes out
-        shared.pending.set(String(o.securityId), { correlationId: o.correlationId, symbol: o.symbol, side: 'SELL', stop: o.stopLossPrice, target: o.targetPrice, adr: o.adr && o.adr > 0 ? o.adr : undefined });
+        shared.pending.set(String(o.securityId), { correlationId: o.correlationId, symbol: o.symbol, side: 'SELL', stop: o.stopLossPrice, target: o.targetPrice, adr: o.adr && o.adr > 0 ? o.adr : undefined, at: Date.now() });
+        shared.levels.set(String(o.securityId), { symbol: o.symbol, correlationId: o.correlationId, stop: o.stopLossPrice, target: o.targetPrice });
         x = o.limitPrice
           ? await limitOrder(token, { securityId: o.securityId, side: 'SELL', qty: o.qty, price: tickUp(o.limitPrice, tickOf(o.securityId)), correlationId: o.correlationId, validity: 'IOC' })
-          : await marketOrder(token, { securityId: o.securityId, side: 'SELL', qty: o.qty, correlationId: o.correlationId });
+          : await marketOrder(token, { securityId: o.securityId, side: 'SELL', qty: o.qty, correlationId: o.correlationId, entry: true });
         syncSoon();
-        // a market entry normally fills at once: look straight away rather than wait for the stream
-        setTimeout(() => { void syncPairs(token).catch(() => 0); }, 1500);
+        sent = true;
       } else {
         x = await placeShort(token, o);
         log(`(order stream not connected: ${o.symbol} placed as a super order)`);
@@ -91,11 +93,14 @@ export async function place(token: string, orders: BotOrder[]) {
       log(`placed ${o.symbol} short ${o.qty}${o.limitPrice ? ` at ${o.limitPrice} or better (IOC)` : ' at market'} stop ${o.stopLossPrice} target ${o.targetPrice} -> ${x.orderId} ${x.orderStatus}`);
       placed.push({ ...r, orderId: x.orderId, orderStatus: x.orderStatus, error: x.orderStatus === 'REJECTED' ? 'rejected by Dhan' : undefined });
     } catch (e) {
-      shared.pending.delete(String(o.securityId));
+      // no clear answer: it may have filled, so its stop stays wanted (dropped after 2 minutes if Dhan never lists it)
+      if (pairs && isUnclear(e)) { sent = true; used++; } else shared.pending.delete(String(o.securityId));
       log(`place ${o.symbol} failed: ${(e as Error).message}`);
       placed.push({ ...r, error: (e as Error).message });
     }
   }
+  // an entry normally fills at once: one look for all of them, not left to the stream (it was one look per order)
+  if (sent) setTimeout(() => { void syncPairs(token).catch(() => 0); }, 1500);
   return placed;
 }
 
@@ -121,7 +126,7 @@ export async function status(token: string) {
       })),
     ],
     positions: pos.filter((p) => ids.has(String(p.securityId)) && p.productType === 'INTRADAY').map((p) => ({ symbol: p.tradingSymbol ?? '', securityId: String(p.securityId), netQty: p.netQty, realized: p.realizedProfit ?? 0, unrealized: p.unrealizedProfit ?? 0 })),
-    squaredOffAt: shared.squaredOff, maxPerDay: MAX_PER_DAY, backstop: backstopInfo(),
+    squaredOffAt: shared.squaredOff, maxPerDay: MAX_PER_DAY, backstop: backstopInfo(), danger: dangers(),
     alerts: shared.alerts.filter((a) => istNow(a.at).date === istNow().date),
   };
 }

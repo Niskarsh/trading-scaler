@@ -4,6 +4,8 @@ import { activateKillSwitch, killSwitchStatus } from '@/lib/dhanBot';
 import { MAX_PER_DAY, place, squareOff, status, type BotOrder } from '@/lib/bot';
 import { addStop, book, cancelOne, clearAll, flatten, moveOrder } from '@/lib/symbolOrders';
 import { ensureStream } from '@/lib/orderStream';
+import { dangers } from '@/lib/danger';
+import { syncPairs } from '@/lib/slmStops';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,6 +14,7 @@ export const dynamic = 'force-dynamic';
  *   ping       the server is up (and the secret matches)
  *   place      { orders }: shorts as super orders (stop + target with the entry), with the guards in src/lib/bot.ts
  *   status     the bot's orders today and their positions
+ *   danger     what only he can fix now (a position with no stop…): from memory, no Dhan call; { check: true } reads Dhan first
  *   squareoff  close every bot position now
  *   killstatus Dhan's kill switch as Dhan reports it
  *   killswitch turn Dhan's kill switch on (Dhan's own answer on failure), then report it as Dhan reports it
@@ -28,7 +31,7 @@ export const dynamic = 'force-dynamic';
  * The token is kept in memory only (for the 15:15 square-off), never written anywhere or logged.
  */
 export async function POST(req: Request) {
-  const m = accept<{ action: string; token: string; orders?: BotOrder[]; securityId?: string; id?: string; price?: number; stop?: number; target?: number; tick?: number }>(await req.json().catch(() => null));
+  const m = accept<{ action: string; token: string; orders?: BotOrder[]; securityId?: string; id?: string; price?: number; stop?: number; target?: number; tick?: number; check?: boolean }>(await req.json().catch(() => null));
   if (typeof m === 'string') { log(`refused a call: ${m}`); return NextResponse.json({ error: `refused: ${m}` }, { status: 401 }); }
   if (!m.token) return NextResponse.json({ error: 'no Dhan token' }, { status: 400 });
   shared.token = m.token; shared.tokenAt = Date.now();
@@ -38,6 +41,7 @@ export async function POST(req: Request) {
       case 'ping': return NextResponse.json({ ok: true, now: Date.now(), maxPerDay: MAX_PER_DAY });
       case 'place': return NextResponse.json({ placed: await place(m.token, Array.isArray(m.orders) ? m.orders : []) });
       case 'status': return NextResponse.json(await status(m.token));
+      case 'danger': { if (m.check) await syncPairs(m.token); return NextResponse.json({ danger: dangers() }); }
       case 'squareoff': return NextResponse.json(await squareOff(m.token, 'asked by tradereye'));
       case 'book': case 'clearall': case 'flatten': case 'move': case 'cancel': case 'addstop': {
         const sid = String(m.securityId ?? '');
