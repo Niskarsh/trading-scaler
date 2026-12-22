@@ -1,4 +1,5 @@
 import { BOT_PREFIX, cancelLeg, cancelOrder, isUnclear, limitOrder, marketOrder, orderList, placeShort, positions, superOrders, type PlainOrder, type SuperOrder } from './dhanBot';
+import { isLive } from './statuses';
 import { exitNow } from './symbolOrders';
 import { syncSoon } from './orderStream';
 import { syncPairs } from './slmStops';
@@ -30,7 +31,6 @@ const PREREAD_MS = 5000;
 const MAX_NOTIONAL = Number(process.env.BOT_MAX_NOTIONAL ?? 75_000);
 const hm = (s: string | undefined, d: number) => { const m = /^(\d{1,2}):(\d{2})$/.exec(s ?? ''); return m ? Number(m[1]) * 60 + Number(m[2]) : d; };
 const FROM = hm(process.env.BOT_FROM, 9 * 60 + 30), TO = hm(process.env.BOT_TO, 11 * 60 + 5);
-const OPEN = ['PENDING', 'TRANSIT', 'PART_TRADED'];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 export interface BotOrder {
@@ -146,11 +146,11 @@ export async function squareOff(token: string, why: string): Promise<{ done: str
     const bot = (await superOrders(token)).filter(isBot);
     // plain Algo Live entries (te-<date>-…): one not filled yet is cancelled, a filled one's stock is closed below
     const plain = (await orderList(token)).filter(isBotEntry);
-    for (const o of plain) if (OPEN.includes(o.orderStatus)) { try { await cancelOrder(token, o.orderId); } catch (e) { errors.push(`${o.tradingSymbol} entry: ${(e as Error).message}`); } }
+    for (const o of plain) if (isLive(o.orderStatus)) { try { await cancelOrder(token, o.orderId); } catch (e) { errors.push(`${o.tradingSymbol} entry: ${(e as Error).message}`); } }
     for (const o of bot) {
       try {
-        if (OPEN.includes(o.orderStatus)) { await cancelLeg(token, o.orderId, 'ENTRY_LEG'); continue; }
-        if (o.orderStatus === 'TRADED') for (const l of o.legDetails ?? []) if (OPEN.includes(l.orderStatus) && (l.legName === 'TARGET_LEG' || l.legName === 'STOP_LOSS_LEG')) {
+        if (isLive(o.orderStatus)) { await cancelLeg(token, o.orderId, 'ENTRY_LEG'); continue; }
+        if (o.orderStatus === 'TRADED') for (const l of o.legDetails ?? []) if (isLive(l.orderStatus) && (l.legName === 'TARGET_LEG' || l.legName === 'STOP_LOSS_LEG')) {
           try { await cancelLeg(token, o.orderId, l.legName); } catch (e) { errors.push(`${o.tradingSymbol} ${l.legName}: ${(e as Error).message}`); }
         }
       } catch (e) { errors.push(`${o.tradingSymbol}: ${(e as Error).message}`); }

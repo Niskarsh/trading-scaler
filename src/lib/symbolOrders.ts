@@ -1,4 +1,5 @@
 import { cancelLeg, cancelOrder, marketOrder, modifyOrder, modifySuperLeg, orderList, positions, superOrders, type PlainOrder, type Position, type SuperOrder } from './dhanBot';
+import { isLive } from './statuses';
 import { istNow, legChanged, log, markGone, setTick, shared, tickOf } from './te';
 import { tickNear } from './stopRules';
 import { placePair } from './slmStops';
@@ -10,7 +11,7 @@ import { clearDanger, setDanger } from './danger';
  * button on that stock's chart. Only Add stop places new orders (a stop and target for the position already open).
  */
 
-export const OPEN = ['PENDING', 'TRANSIT', 'PART_TRADED', 'TRIGGERED'];
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** a working order as the chart draws it */
@@ -33,7 +34,7 @@ const FINAL = ['CANCELLED', 'TRADED', 'REJECTED', 'EXPIRED', 'CLOSED'];
 /** is this super-order leg still live? Dhan's super-order list can keep a cancelled leg as PENDING (13 Nov 2026), so the
  * order book (also Dhan's, read at the same moment) and this server's own record of cancels have the last word */
 const legLive = (o: SuperOrder, l: { legName: string; orderStatus: string; orderId?: string }, finished: Set<string>) =>
-  OPEN.includes(l.orderStatus) && !shared.goneLegs.has(`${o.orderId}:${l.legName}`) && !(l.orderId && finished.has(String(l.orderId)));
+  isLive(l.orderStatus) && !shared.goneLegs.has(`${o.orderId}:${l.legName}`) && !(l.orderId && finished.has(String(l.orderId)));
 
 /** one stock out of the account's lists */
 export function pick(securityId: string, sup: SuperOrder[], ord: PlainOrder[], pos: Position[]): Loaded {
@@ -41,7 +42,7 @@ export function pick(securityId: string, sup: SuperOrder[], ord: PlainOrder[], p
   // a super order's legs can also show up in the plain order list: the chart handles them through the super order
   const superIds = new Set<string>();
   for (const o of supers) { superIds.add(String(o.orderId)); for (const l of o.legDetails ?? []) if (l.orderId) superIds.add(String(l.orderId)); }
-  const all = ord.filter((o) => String(o.securityId) === securityId && OPEN.includes(o.orderStatus));
+  const all = ord.filter((o) => String(o.securityId) === securityId && isLive(o.orderStatus));
   const plain = all.filter((o) => !superIds.has(String(o.orderId)));
   const p = pos.filter((x) => String(x.securityId) === securityId && x.netQty);
   // the order book's finished orders: a super leg that is one of them is gone, whatever the super-order list says
@@ -59,7 +60,7 @@ export function bookOf(securityId: string, { supers, plain, pos, finished }: Loa
   for (const o of supers) {
     const bot = (o.correlationId ?? '').startsWith('te-');
     const exit: 'BUY' | 'SELL' = o.transactionType === 'SELL' ? 'BUY' : 'SELL';
-    if (OPEN.includes(o.orderStatus)) working.push({ id: `super:${o.orderId}:ENTRY_LEG`, role: 'entry', side: o.transactionType as 'BUY' | 'SELL', qty: o.quantity, price: o.price ?? 0, status: o.orderStatus, byBot: bot });
+    if (isLive(o.orderStatus)) working.push({ id: `super:${o.orderId}:ENTRY_LEG`, role: 'entry', side: o.transactionType as 'BUY' | 'SELL', qty: o.quantity, price: o.price ?? 0, status: o.orderStatus, byBot: bot });
     for (const l of o.legDetails ?? []) {
       if ((l.legName !== 'STOP_LOSS_LEG' && l.legName !== 'TARGET_LEG') || !legLive(o, l, finished)) continue;
       working.push({ id: `super:${o.orderId}:${l.legName}`, role: l.legName === 'STOP_LOSS_LEG' ? 'stop' : 'target', side: exit, qty: o.filledQty || o.quantity, price: l.price, status: l.orderStatus, byBot: bot });
@@ -84,7 +85,7 @@ export async function book(token: string, securityId: string): Promise<Book> {
 }
 
 /** a super order's leg (or entry) that can still fill */
-const liveLeg = (o: SuperOrder, finished: Set<string>) => OPEN.includes(o.orderStatus) || (o.legDetails ?? []).some((l) => l.legName !== 'ENTRY_LEG' && legLive(o, l, finished));
+const liveLeg = (o: SuperOrder, finished: Set<string>) => isLive(o.orderStatus) || (o.legDetails ?? []).some((l) => l.legName !== 'ENTRY_LEG' && legLive(o, l, finished));
 /** anything of this stock that could still fill */
 const anyLive = (x: Loaded) => x.supers.some((o) => liveLeg(o, x.finished)) || x.all.length > 0;
 
@@ -92,7 +93,7 @@ const anyLive = (x: Loaded) => x.supers.some((o) => liveLeg(o, x.finished)) || x
 async function cancelRound(token: string, x: Loaded): Promise<string[]> {
   const errors: string[] = [];
   for (const o of x.supers) {
-    if (OPEN.includes(o.orderStatus)) { try { await cancelLeg(token, o.orderId, 'ENTRY_LEG'); } catch (e) { errors.push(`entry ${o.orderId}: ${(e as Error).message}`); } }
+    if (isLive(o.orderStatus)) { try { await cancelLeg(token, o.orderId, 'ENTRY_LEG'); } catch (e) { errors.push(`entry ${o.orderId}: ${(e as Error).message}`); } }
     for (const l of o.legDetails ?? []) {
       if ((l.legName !== 'TARGET_LEG' && l.legName !== 'STOP_LOSS_LEG') || !legLive(o, l, x.finished)) continue;
       try { await cancelLeg(token, o.orderId, l.legName); markGone(`${o.orderId}:${l.legName}`); }

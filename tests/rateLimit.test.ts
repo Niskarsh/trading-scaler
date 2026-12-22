@@ -166,6 +166,18 @@ test('22 Dec BONFIG: he cancels the app\'s stop and trails with his own stop as 
   assert.equal(shared.danger.size, 0);
 });
 
+test('22 Dec BONFIG: his own stop dragged on the chart comes back as TRIGGER_PENDING: seen, no warning, and Flatten cancels it', async () => {
+  await place('t', four().slice(0, 1)); await wait(5000);
+  for (const o of live('1', () => true)) o.orderStatus = 'CANCELLED';
+  book.push({ orderId: 'H1', securityId: '1', tradingSymbol: 'S1', transactionType: 'BUY', orderType: 'STOP_LOSS_MARKET', orderStatus: 'TRIGGER_PENDING', quantity: 10, triggerPrice: 99, price: 0, correlationId: '', at: Date.now() } as O);
+  await syncPairs('t');
+  assert.equal(shared.danger.size, 0);
+  const { book: bk } = await import('../src/lib/symbolOrders.ts');
+  assert.ok((await bk('t', '1')).working.some((w) => w.role === 'stop' && w.price === 99), 'the chart draws it');
+  await flatten('t', '1');
+  assert.equal(book.find((o) => o.orderId === 'H1')!.orderStatus, 'CANCELLED', 'never left behind to open a new position');
+});
+
 test('a refused read of the order list does not leave a filled entry waiting 20 s', async () => {
   const until = Date.now() + 2500;
   denyAll = (p, m) => p === '/orders' && m === 'GET' && Date.now() < until;

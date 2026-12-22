@@ -1,4 +1,5 @@
 import { ltp, orderList, positions, type PlainOrder, type Position } from './dhanBot';
+import { isLive } from './statuses';
 import { notify } from './notify';
 import { backstopStep, modeOf, type StopView } from './stopRules';
 import { exitNow } from './symbolOrders';
@@ -22,7 +23,6 @@ import { log, shared } from './te';
  * stop's trigger. Prices (Dhan's LTP call) at most once a second, and only while one of these stops is open.
  */
 
-const OPEN_STOP = ['PENDING', 'TRANSIT', 'PART_TRADED', 'TRIGGERED'];
 
 interface BS { since: Map<string, number>; done: Set<string>; running: boolean; timer: ReturnType<typeof setTimeout> | null; ltps: Map<string, number>; ltpAt: number; ltpFailedAt: number }
 const g = globalThis as unknown as { __teBackstop2?: BS };
@@ -31,7 +31,7 @@ const st: BS = (g.__teBackstop2 ??= { since: new Map(), done: new Set(), running
 export const backstopMode = () => modeOf(process.env.BACKSTOP_MODE?.trim().toLowerCase());
 
 /** this server's stops still open */
-export const ourStops = (ord: PlainOrder[]) => ord.filter((o) => /STOP_LOSS/.test(o.orderType) && (o.correlationId ?? '').startsWith('te-s') && OPEN_STOP.includes(o.orderStatus));
+export const ourStops = (ord: PlainOrder[]) => ord.filter((o) => /STOP_LOSS/.test(o.orderType) && (o.correlationId ?? '').startsWith('te-s') && isLive(o.orderStatus));
 
 /** what of the stop is still to fill (Dhan sometimes leaves remainingQuantity at 0 on an order not filled at all) */
 const remainingOf = (o: PlainOrder) => o.remainingQuantity || Math.max(0, o.quantity - (o.filledQty ?? 0));

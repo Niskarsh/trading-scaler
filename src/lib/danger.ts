@@ -1,4 +1,5 @@
 import type { PlainOrder, Position, SuperOrder } from './dhanBot';
+import { isLive } from './statuses';
 import { bookOf, pick } from './symbolOrders';
 import { notify } from './notify';
 import { log, shared, type Danger } from './te';
@@ -8,7 +9,6 @@ import { log, shared, type Danger } from './te';
  * on a closed position. tradereye's Algo Live page asks for this list every 2 s (action 'danger': this server's memory,
  * no Dhan call, so asking never eats into the rate limit) and puts it over the whole page until it is fixed.
  */
-const LIVE = ['PENDING', 'TRANSIT', 'PART_TRADED', 'TRIGGERED'];
 const FRESH_MS = 15_000, SETTLE_MS = 3000;
 
 export function setDanger(sid: string, kind: Danger['kind'], reason: string, symbol?: string) {
@@ -33,7 +33,7 @@ export async function reviewDanger(ord: PlainOrder[], pos: Position[], supers: (
   const now = Date.now();
   const at = (sid: string) => pos.find((x) => String(x.securityId) === sid && x.netQty);
   let sup: SuperOrder[] | null = null;
-  const plainHas = (sid: string, p: Position, stop: boolean) => ord.some((x) => String(x.securityId) === sid && LIVE.includes(x.orderStatus) && x.transactionType === (p.netQty < 0 ? 'BUY' : 'SELL') && /STOP_LOSS/.test(x.orderType) === stop);
+  const plainHas = (sid: string, p: Position, stop: boolean) => ord.some((x) => String(x.securityId) === sid && isLive(x.orderStatus) && x.transactionType === (p.netQty < 0 ? 'BUY' : 'SELL') && /STOP_LOSS/.test(x.orderType) === stop);
   const exits = async (sid: string, p: Position, stop: boolean) => {
     if (plainHas(sid, p, stop)) return true;
     // one read for the whole review; if it fails, nothing new is cleared or flagged on a guess
@@ -43,7 +43,7 @@ export async function reviewDanger(ord: PlainOrder[], pos: Position[], supers: (
   };
   for (const d of [...shared.danger.values()]) {
     const p = at(d.securityId);
-    if (d.kind === 'leftover') { if (p || !ord.some((x) => String(x.securityId) === d.securityId && LIVE.includes(x.orderStatus))) clearDanger(d.securityId, d.kind); continue; }
+    if (d.kind === 'leftover') { if (p || !ord.some((x) => String(x.securityId) === d.securityId && isLive(x.orderStatus))) clearDanger(d.securityId, d.kind); continue; }
     // (a position just opened can be missing from Dhan's list for a moment)
     if (p ? (await exits(d.securityId, p, d.kind === 'stop')) === true : now - d.at > FRESH_MS && !shared.pending.has(d.securityId)) clearDanger(d.securityId, d.kind);
   }
