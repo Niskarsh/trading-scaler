@@ -53,7 +53,7 @@ const settle = async () => { await wait(120); await syncPairs('t'); await wait(6
 beforeEach(async () => {
   await wait(40);
   book = []; net = 0; tick = 0.1; deny = null; refuseNow = false; puts.length = 0;
-  for (const m of [shared.ticks, shared.legs, shared.pending, shared.pairAt, shared.slm]) m.clear();
+  for (const m of [shared.ticks, shared.legs, shared.pending, shared.owed, shared.danger, shared.levels, shared.pairAt, shared.slm]) m.clear();
   shared.failed.clear(); shared.alerts.length = 0; shared.preread = null;
 });
 

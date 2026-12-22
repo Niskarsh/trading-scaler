@@ -65,6 +65,13 @@ server's fixed IP.
   placed once more on the next coarser tick, never a third time. Rejected for anything else: not sent again. Either way an
   alert goes to ntfy (when `NTFY_TOPIC` is set), the log, and tradereye's Algo Live page (`alerts` in `status`).
   `npm test` runs all of this against a pretend Dhan (`tests/dhanSim.test.ts`; needs Node 22.15+).
+- **Dhan's rate limit** (21 Dec 2026, `src/lib/rateGate.ts`): Dhan takes 10 order calls a second; four trades with their
+  stops and targets are 12, and the 4th trade's stop was refused (`DH-904`) and never sent again. Now entries and stops go
+  at once, all stops before any target, and targets wait about a second. A rate-limited call is tried 5 more
+  times (3 after 0.3 s, then after 1 s and 2 s); a stop or target looks at the position again before each. Still not in, or
+  refused for another reason: nothing more is sent, and it covers tradereye's Algo Live page (action `danger`,
+  `src/lib/danger.ts`) and goes to ntfy until it is fixed by hand. The same for a position whose stop is missing for any
+  other cause, and for an exit refused after its stop was cancelled. `tests/rateLimit.test.ts` replays it against a Dhan with that limit.
 - **Sandbox test**: `scripts/sandbox-test.mjs` runs these order calls against Dhan's sandbox (instructions inside).
 - **Everything else** (your existing pages and APIs) now asks for a password (HTTP Basic: user `UI_USER`, default
   `nik`, password `UI_PASSWORD`).
