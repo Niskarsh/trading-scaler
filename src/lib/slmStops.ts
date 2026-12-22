@@ -224,7 +224,7 @@ async function syncOnce(token: string): Promise<number> {
     for (const [sid, w] of [...shared.pending, ...[...shared.owed].filter(([, x]) => x.stop)]) setDanger(sid, 'stop', `Could not read the orders from Dhan (${(e as Error).message}), so its stop is not placed yet: check it in Dhan`, w.symbol);
     throw e;
   }
-  reviewDanger(ord, pos);
+  await reviewDanger(ord, pos, () => superOrders(token));
   const posOf = (sid: string, dir: number) => pos.find((x: Position) => String(x.securityId) === sid && x.netQty && Math.sign(x.netQty) === dir);
   let again = 0;
   // the stuck-stop backstop looks at the same reads (it runs on its own: an exit it makes must not hold up this sync)
