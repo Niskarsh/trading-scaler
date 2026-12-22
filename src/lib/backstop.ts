@@ -1,5 +1,5 @@
 import { ltp, orderList, positions, type PlainOrder, type Position } from './dhanBot';
-import { isLive } from './statuses';
+import { isLive, isStopType } from './statuses';
 import { notify } from './notify';
 import { backstopStep, modeOf, type StopView } from './stopRules';
 import { exitNow } from './symbolOrders';
@@ -31,7 +31,7 @@ const st: BS = (g.__teBackstop2 ??= { since: new Map(), done: new Set(), running
 export const backstopMode = () => modeOf(process.env.BACKSTOP_MODE?.trim().toLowerCase());
 
 /** this server's stops still open */
-export const ourStops = (ord: PlainOrder[]) => ord.filter((o) => /STOP_LOSS/.test(o.orderType) && (o.correlationId ?? '').startsWith('te-s') && isLive(o.orderStatus));
+export const ourStops = (ord: PlainOrder[]) => ord.filter((o) => isStopType(o.orderType) && (o.correlationId ?? '').startsWith('te-s') && isLive(o.orderStatus));
 
 /** what of the stop is still to fill (Dhan sometimes leaves remainingQuantity at 0 on an order not filled at all) */
 const remainingOf = (o: PlainOrder) => o.remainingQuantity || Math.max(0, o.quantity - (o.filledQty ?? 0));

@@ -1,4 +1,5 @@
 import { countRead, limitedNow, RETRY, takeTurn, type Priority } from './rateGate';
+import { isStopType } from './statuses';
 import { tickNear } from './stopRules';
 
 /**
@@ -101,7 +102,7 @@ export const cancelOrder = (token: string, orderId: string) => req<unknown>(toke
 
 /** change an ordinary order's price (a stop moves its trigger; a stop-limit moves both by the same amount) */
 export function modifyOrder(token: string, o: PlainOrder, newPrice: number, qty?: number, tick?: number) {
-  const isStop = /STOP_LOSS/.test(o.orderType);
+  const isStop = isStopType(o.orderType);
   const trigger = isStop ? newPrice : 0;
   const price = o.orderType === 'STOP_LOSS' ? tickNear(newPrice + ((o.price ?? 0) - (o.triggerPrice ?? 0)), tick) : isStop ? 0 : newPrice;
   return req<{ orderId: string; orderStatus: string }>(token, 'PUT', `/orders/${o.orderId}`, {

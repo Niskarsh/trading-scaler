@@ -1,5 +1,5 @@
 import { cancelLeg, cancelOrder, isLimited, isUnclear, limitOrder, modifyOrder, orderList, positions, stopLimitOrder, superOrders, type PlainOrder, type Position } from './dhanBot';
-import { isLive } from './statuses';
+import { isLive, isStopType } from './statuses';
 import { istNow, legChanged, log, markGone, shared, tickOf } from './te';
 import { coarserTick, isRangeRefusal, isTickRefusal, rejectedLeg, stopLimits, tickNear } from './stopRules';
 import { backstopLook } from './backstop';
@@ -39,7 +39,7 @@ import { RETRY } from './rateGate';
 
 const FRESH_MS = 15_000;
 export const BUFFER_PCT = () => { const v = Number(process.env.STOP_LIMIT_BUFFER_PCT ?? 1); return Number.isFinite(v) && v > 0 ? v : 1; };
-const isOurStop = (o: PlainOrder) => /STOP_LOSS/.test(o.orderType) && (o.correlationId ?? '').startsWith('te-s') && isLive(o.orderStatus);
+const isOurStop = (o: PlainOrder) => isStopType(o.orderType) && (o.correlationId ?? '').startsWith('te-s') && isLive(o.orderStatus);
 const isOurTarget = (o: PlainOrder) => o.orderType === 'LIMIT' && (o.correlationId ?? '').startsWith('te-t') && isLive(o.orderStatus);
 const left = (o: PlainOrder) => o.remainingQuantity || o.quantity;
 
@@ -157,7 +157,7 @@ async function checkRejected(token: string, ord: PlainOrder[], pos: Position[]):
     if (!p && Date.now() - leg.at < FRESH_MS) { soon = true; continue; }
     shared.legs.delete(id); // before acting: never twice
     const reason = x.omsErrorDescription ?? 'no reason given', name = x.tradingSymbol ?? sid, what = leg.kind === 'stop' ? 'STOP' : 'Target';
-    const covered = ord.some((y) => String(y.securityId) === sid && y.transactionType === leg.side && isLive(y.orderStatus) && (leg.kind === 'stop' ? /STOP_LOSS/.test(y.orderType) : y.orderType === 'LIMIT'));
+    const covered = ord.some((y) => String(y.securityId) === sid && y.transactionType === leg.side && isLive(y.orderStatus) && (leg.kind === 'stop' ? isStopType(y.orderType) : y.orderType === 'LIMIT'));
     const act = rejectedLeg(leg, { reason, open: !!p, covered, removed: leg.kind === 'stop' && shared.slm.get(sid) === 0 });
     log(`${leg.kind} ${name} ${id}: rejected by the exchange (${reason}): ${act}`);
     if (act === 'drop') continue;
@@ -199,7 +199,7 @@ async function payOwed(token: string, ord: PlainOrder[], pos: Position[]) {
     const want = w[kind];
     if (!want || (kind === 'target' && w.stop)) continue; // no target while the stop is still owed
     // he may have placed one himself meanwhile: never a second
-    const there = ord.some((x) => String(x.securityId) === sid && x.transactionType === w.side && isLive(x.orderStatus) && (kind === 'stop' ? /STOP_LOSS/.test(x.orderType) : x.orderType === 'LIMIT'));
+    const there = ord.some((x) => String(x.securityId) === sid && x.transactionType === w.side && isLive(x.orderStatus) && (kind === 'stop' ? isStopType(x.orderType) : x.orderType === 'LIMIT'));
     if (!there) {
       if (Date.now() < w.next) continue;
       const r = await placePair(token, { securityId: sid, side: w.side, qty: w.qty, [kind]: want, productType: w.productType, adr: w.adr, quick: true, why: `Algo Live ${w.symbol} entry filled` });

@@ -1,5 +1,5 @@
 import { cancelLeg, cancelOrder, marketOrder, modifyOrder, modifySuperLeg, orderList, positions, superOrders, type PlainOrder, type Position, type SuperOrder } from './dhanBot';
-import { isLive } from './statuses';
+import { isLive, isStopType } from './statuses';
 import { istNow, legChanged, log, markGone, setTick, shared, tickOf } from './te';
 import { tickNear } from './stopRules';
 import { placePair } from './slmStops';
@@ -67,7 +67,7 @@ export function bookOf(securityId: string, { supers, plain, pos, finished }: Loa
     }
   }
   for (const o of plain) {
-    const stop = /STOP_LOSS/.test(o.orderType);
+    const stop = isStopType(o.orderType);
     // an Add-stop target (correlationId te-t…) draws as the TP it is
     const target = !stop && (o.correlationId ?? '').startsWith('te-t');
     working.push({ id: `order:${o.orderId}`, role: stop ? 'stop' : target ? 'target' : 'limit', side: o.transactionType as 'BUY' | 'SELL', qty: o.remainingQuantity || o.quantity, price: (stop ? o.triggerPrice : o.price) ?? 0, status: o.orderStatus, byBot: (o.correlationId ?? '').startsWith('te-') });
@@ -251,7 +251,7 @@ export async function cancelOne(token: string, securityId: string, id: string) {
     const o = plain.find((x) => String(x.orderId) === orderId);
     if (!o) throw new Error('that order is not open on this stock any more');
     await cancelOrder(token, orderId);
-    if (/STOP_LOSS/.test(o.orderType) && shared.slm.has(securityId)) shared.slm.set(securityId, 0); // he removed it: not put back
+    if (isStopType(o.orderType) && shared.slm.has(securityId)) shared.slm.set(securityId, 0); // he removed it: not put back
   }
   log(`cancel ${id} (${securityId})`);
   await sleep(600);

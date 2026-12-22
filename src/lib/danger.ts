@@ -1,5 +1,5 @@
 import type { PlainOrder, Position, SuperOrder } from './dhanBot';
-import { isLive } from './statuses';
+import { isLive, isStopType } from './statuses';
 import { bookOf, pick } from './symbolOrders';
 import { notify } from './notify';
 import { log, shared, type Danger } from './te';
@@ -33,7 +33,7 @@ export async function reviewDanger(ord: PlainOrder[], pos: Position[], supers: (
   const now = Date.now();
   const at = (sid: string) => pos.find((x) => String(x.securityId) === sid && x.netQty);
   let sup: SuperOrder[] | null = null;
-  const plainHas = (sid: string, p: Position, stop: boolean) => ord.some((x) => String(x.securityId) === sid && isLive(x.orderStatus) && x.transactionType === (p.netQty < 0 ? 'BUY' : 'SELL') && /STOP_LOSS/.test(x.orderType) === stop);
+  const plainHas = (sid: string, p: Position, stop: boolean) => ord.some((x) => String(x.securityId) === sid && isLive(x.orderStatus) && x.transactionType === (p.netQty < 0 ? 'BUY' : 'SELL') && isStopType(x.orderType) === stop);
   const exits = async (sid: string, p: Position, stop: boolean) => {
     if (plainHas(sid, p, stop)) return true;
     // one read for the whole review; if it fails, nothing new is cleared or flagged on a guess
