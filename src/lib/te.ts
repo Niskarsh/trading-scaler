@@ -1,4 +1,4 @@
-import { createDecipheriv, createHash } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:crypto';
 import { readFileSync, writeFileSync } from 'node:fs';
 import type { PlainOrder, SuperOrder } from './dhanBot';
 import { TICK, validTick, type PlacedLeg } from './stopRules';
@@ -19,6 +19,19 @@ export function openSealed<T>(secret: string, s: Sealed): T & { ts: number; nonc
   d.setAAD(AAD);
   d.setAuthTag(Buffer.from(s.tag, 'base64'));
   return JSON.parse(Buffer.concat([d.update(Buffer.from(s.data, 'base64')), d.final()]).toString('utf8'));
+}
+
+/**
+ * (23 Dec 2026) A reply that carries the Dhan token is sealed too (the link is plain HTTP). Its own AAD, so a reply can
+ * never be sent back in as a call.
+ */
+const REPLY_AAD = Buffer.from('tradereye-scaler-reply-v1');
+export function sealReply(secret: string, payload: Record<string, unknown>, now = Date.now()): Sealed {
+  const iv = randomBytes(12);
+  const c = createCipheriv('aes-256-gcm', createHash('sha256').update(secret, 'utf8').digest(), iv);
+  c.setAAD(REPLY_AAD);
+  const data = Buffer.concat([c.update(JSON.stringify({ ...payload, ts: now }), 'utf8'), c.final()]);
+  return { v: 1, iv: iv.toString('base64'), tag: c.getAuthTag().toString('base64'), data: data.toString('base64') };
 }
 
 export interface Owed {

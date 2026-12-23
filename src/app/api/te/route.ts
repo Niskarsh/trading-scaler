@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { accept, log, shared } from '@/lib/te';
+import { accept, log, sealReply, shared } from '@/lib/te';
 import { activateKillSwitch, killSwitchStatus } from '@/lib/dhanBot';
 import { MAX_PER_DAY, place, squareOff, status, type BotOrder } from '@/lib/bot';
 import { addStop, book, cancelOne, clearAll, flatten, moveOrder } from '@/lib/symbolOrders';
@@ -43,7 +43,8 @@ export async function POST(req: Request) {
   if (m.action === 'token') {
     let t = todaysToken();
     if (!t && m.login && autoLoginOn()) { await autoLogin('asked by tradereye'); t = todaysToken(); }
-    return NextResponse.json(t ? { token: t.token, expMs: t.expMs, at: t.at } : { token: null, autoLogin: autoLoginOn(), configured: !!process.env.DHAN_TOTP_SECRET });
+    // sealed: the token must not cross plain HTTP readable
+    return NextResponse.json({ sealed: sealReply(process.env.TE_SHARED_SECRET!, t ? { token: t.token, expMs: t.expMs, at: t.at } : { token: null, autoLogin: autoLoginOn(), configured: !!process.env.DHAN_TOTP_SECRET }) });
   }
   if (m.action === 'automation') { if (typeof m.autoLogin === 'boolean') setAutoLogin(m.autoLogin); return NextResponse.json({ autoLogin: autoLoginOn() }); }
   if (m.action === 'notify') { notify(String(m.title ?? 'tradereye').slice(0, 120), String(m.message ?? '').slice(0, 1000), !!m.urgent); return NextResponse.json({ ok: true }); }

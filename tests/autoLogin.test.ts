@@ -67,3 +67,14 @@ test('"I added it myself": that warning is gone for today and not raised again; 
   assert.deepEqual(D.dangers().map((d) => `${d.securityId}:${d.kind}`).sort(), ['5:leftover', '6:stop']);
   D.dismissDanger('../etc'); // junk is ignored
 });
+
+test('the token reply is sealed under its own AAD: readable only with the secret, and not openable as a call', async () => {
+  const { sealReply, openSealed } = await import('../src/lib/te.ts');
+  const { createDecipheriv, createHash } = await import('node:crypto');
+  const s = sealReply('k', { token: 'abc' });
+  assert.ok(!JSON.stringify(s).includes('abc'));
+  assert.throws(() => openSealed('k', s), 'a call opener refuses a reply');
+  const d = createDecipheriv('aes-256-gcm', createHash('sha256').update('k').digest(), Buffer.from(s.iv, 'base64'));
+  d.setAAD(Buffer.from('tradereye-scaler-reply-v1')); d.setAuthTag(Buffer.from(s.tag, 'base64'));
+  assert.equal(JSON.parse(Buffer.concat([d.update(Buffer.from(s.data, 'base64')), d.final()]).toString()).token, 'abc');
+});
