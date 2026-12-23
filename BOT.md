@@ -102,3 +102,28 @@ server's fixed IP.
 5. Open tradereye → Algo Live → **Check trading-scaler**. It should answer "trading-scaler is up".
 
 The server's clock must be right, because calls older than a minute are refused. EC2 keeps time by default.
+
+## Dhan auto-login (23 Dec 2026)
+
+Every weekday at **08:45 IST** this server logs in to Dhan by itself and keeps the day's token (Dhan tokens last 24 h).
+tradereye's server jobs ask it for that token (`/api/te` action `token`), so nothing needs a browser in the morning.
+The time is worked out from UTC + 5:30, so the machine's own time zone does not matter. A token typed in by hand
+(the TOTP login page) is kept the same way.
+
+- It needs three values in this app's environment (same place as above), **only on this machine**, never in GitHub,
+  Vercel or tradereye:
+  ```
+  DHAN_CLIENT_ID=<your Dhan client id>
+  DHAN_MPIN=<your 6-digit Dhan PIN>
+  DHAN_TOTP_SECRET=<the TOTP secret Dhan shows when you set up TOTP>
+  # optional: where the day's token is kept (default ~/.trade-assistant, file mode 600)
+  TA_STATE_DIR=/home/ubuntu/.trade-assistant
+  ```
+- The TOTP secret: Dhan web → My Profile → Access DhanHQ APIs → TOTP. Dhan shows the secret (the text under the QR
+  code) only while setting TOTP up. If you did not save it, turn TOTP off and set it up again, save the text, and scan
+  the new QR code into your phone's authenticator too (the old one stops working).
+- If the login fails 3 times (31 s apart) your phone gets an ntfy alert "Dhan auto-login failed": log in by hand.
+- It can be switched off from tradereye → Algo Live → Automation switches → Dhan auto-login (action `automation`).
+- "I added it myself" on tradereye's NO STOP warning calls action `danger` with `dismiss: "<securityId>:<kind>"`:
+  that warning is not raised again for the rest of the IST day.
+

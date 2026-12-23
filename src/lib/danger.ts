@@ -11,7 +11,23 @@ import { log, shared, type Danger } from './te';
  */
 const FRESH_MS = 15_000, SETTLE_MS = 3000;
 
+/**
+ * (23 Dec 2026) "I added it myself": he fixed it by hand (or knows), so that trade's warning is not shown or sent to his
+ * phone again today, even if this server still cannot see the fix. Kept per IST day; a new problem on another trade, or
+ * another kind on the same trade, still shows.
+ */
+const dismissed = new Map<string, string>(); // key -> IST date
+const istDay = (now = Date.now()) => new Date(now + 19_800_000).toISOString().slice(0, 10);
+export function dismissDanger(key: string) {
+  if (!/^\d{1,10}:(stop|target|leftover)$/.test(key)) return;
+  dismissed.set(key, istDay());
+  shared.danger.delete(key);
+  log(`warning ${key}: dismissed by hand`);
+}
+const isDismissed = (key: string) => dismissed.get(key) === istDay();
+
 export function setDanger(sid: string, kind: Danger['kind'], reason: string, symbol?: string) {
+  if (isDismissed(`${sid}:${kind}`)) return;
   const key = `${sid}:${kind}`, l = shared.levels.get(sid), had = shared.danger.get(key);
   const name = symbol ?? l?.symbol ?? sid;
   shared.danger.set(key, { securityId: sid, symbol: name, kind, price: kind === 'stop' ? l?.stop : kind === 'target' ? l?.target : undefined, correlationId: l?.correlationId, reason, at: had?.at ?? Date.now() });

@@ -10,6 +10,9 @@ export async function register() {
   // stops / targets: a 20 s check straight from Dhan while a trade is managed (the order stream is only the fast path)
   const { startBackstop } = await import('./lib/orderStream');
   startBackstop();
+  // (23 Dec 2026) the day's Dhan token at 08:45 IST from DHAN_TOTP_SECRET (src/lib/autoLogin.ts)
+  const { startAutoLogin } = await import('./lib/autoLogin');
+  startAutoLogin();
   const g = globalThis as unknown as { __teTimer?: ReturnType<typeof setInterval> };
   if (g.__teTimer) return;
   g.__teTimer = setInterval(() => {
