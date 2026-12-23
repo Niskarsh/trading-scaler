@@ -15,7 +15,7 @@ const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const LAT = 60;
 
 type O = Record<string, unknown> & { orderId: string; orderStatus: string; orderType: string; transactionType: string; quantity: number; correlationId: string; securityId: string; at: number };
-let book: O[] = [], net: Record<string, number> = {}, hits: number[] = [], refused: string[] = [], countReads = false, denyAll: ((path: string, method: string, b: O | null) => boolean | string) | null = null, dropAfter: ((b: O) => boolean) | null = null, tries: { id: string; at: number }[] = [], maxInSecond = 0;
+let supers: unknown[] = [], book: O[] = [], net: Record<string, number> = {}, hits: number[] = [], refused: string[] = [], countReads = false, denyAll: ((path: string, method: string, b: O | null) => boolean | string) | null = null, dropAfter: ((b: O) => boolean) | null = null, tries: { id: string; at: number }[] = [], maxInSecond = 0;
 const reply = (j: unknown, status = 200) => new Response(JSON.stringify(j), { status });
 const isStop = (o: { orderType?: string }) => o.orderType === 'STOP_LOSS';
 globalThis.fetch = (async (url: string, init: { method: string; body?: string }) => {
@@ -31,7 +31,7 @@ globalThis.fetch = (async (url: string, init: { method: string; body?: string })
     hits.push(now); maxInSecond = Math.max(maxInSecond, hits.length);
   }
   let out: unknown = {};
-  if (init.method === 'GET') out = path === '/orders' ? book.map((o) => ({ ...o })) : path === '/positions' ? Object.entries(net).filter(([, q]) => q).map(([sid, q]) => ({ securityId: sid, tradingSymbol: `S${sid}`, productType: 'INTRADAY', netQty: q })) : [];
+  if (init.method === 'GET') out = path === '/orders' ? book.map((o) => ({ ...o })) : path === '/super/orders' ? supers : path === '/positions' ? Object.entries(net).filter(([, q]) => q).map(([sid, q]) => ({ securityId: sid, tradingSymbol: `S${sid}`, productType: 'INTRADAY', netQty: q })) : [];
   else if (init.method === 'POST') {
     const o: O = { ...b!, orderId: String(book.length + 1), tradingSymbol: `S${b!.securityId}`, orderStatus: 'PENDING', filledQty: 0, at: now };
     if (/^te-\d{8}-/.test(o.correlationId)) { o.orderStatus = 'TRADED'; o.filledQty = o.quantity; net[o.securityId] = (net[o.securityId] ?? 0) - o.quantity; }
@@ -55,7 +55,7 @@ const gaps = () => ['1', '2', '3', '4'].map((s) => live(s, isStop)[0]?.at - book
 
 beforeEach(async () => {
   denyAll = null; dropAfter = null; await wait(2500);
-  book = []; net = {}; hits = []; refused = []; tries = []; countReads = false; maxInSecond = 0;
+  book = []; supers = []; net = {}; hits = []; refused = []; tries = []; countReads = false; maxInSecond = 0;
   for (const m of [shared.ticks, shared.legs, shared.pending, shared.owed, shared.danger, shared.levels, shared.pairAt, shared.slm]) m.clear();
   shared.failed.clear(); shared.alerts.length = 0; shared.preread = null; shared.token = 't';
 });
@@ -148,6 +148,34 @@ test('a stop that vanishes later is caught; one he took away himself is not nagg
   shared.slm.set('2', 0);
   await syncPairs('t');
   assert.deepEqual([...shared.danger.keys()], ['1:stop']);
+});
+
+test('22 Dec BONFIG: he cancels the app\'s stop and trails with his own stop as a Dhan super order: no warning', async () => {
+  await place('t', four().slice(0, 1)); await wait(5000);
+  for (const o of live('1', () => true)) o.orderStatus = 'CANCELLED';
+  supers = [{ orderId: 'S9', securityId: '1', transactionType: 'SELL', orderStatus: 'TRADED', quantity: 10, filledQty: 10, legDetails: [{ legName: 'STOP_LOSS_LEG', orderStatus: 'PENDING', price: 95 }] }];
+  await syncPairs('t');
+  assert.deepEqual([...shared.danger.values()], []);
+  // and once his stop is gone too, it is flagged
+  supers = [];
+  await syncPairs('t');
+  assert.deepEqual([...shared.danger.keys()], ['1:stop']);
+  // he adds it back: the warning goes on the next look
+  supers = [{ orderId: 'S10', securityId: '1', transactionType: 'SELL', orderStatus: 'TRADED', quantity: 10, filledQty: 10, legDetails: [{ legName: 'STOP_LOSS_LEG', orderStatus: 'PENDING', price: 94 }] }];
+  await syncPairs('t');
+  assert.equal(shared.danger.size, 0);
+});
+
+test('22 Dec BONFIG: his own stop dragged on the chart comes back as TRIGGER_PENDING: seen, no warning, and Flatten cancels it', async () => {
+  await place('t', four().slice(0, 1)); await wait(5000);
+  for (const o of live('1', () => true)) o.orderStatus = 'CANCELLED';
+  book.push({ orderId: 'H1', securityId: '1', tradingSymbol: 'S1', transactionType: 'BUY', orderType: 'SL-M', orderStatus: 'Trigger Pending', quantity: 10, triggerPrice: 99, price: 0, correlationId: '', at: Date.now() } as O);
+  await syncPairs('t');
+  assert.equal(shared.danger.size, 0);
+  const { book: bk } = await import('../src/lib/symbolOrders.ts');
+  assert.ok((await bk('t', '1')).working.some((w) => w.role === 'stop' && w.price === 99), 'the chart draws it');
+  await flatten('t', '1');
+  assert.equal(book.find((o) => o.orderId === 'H1')!.orderStatus, 'CANCELLED', 'never left behind to open a new position');
 });
 
 test('a refused read of the order list does not leave a filled entry waiting 20 s', async () => {

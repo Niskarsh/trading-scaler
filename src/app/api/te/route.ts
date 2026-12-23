@@ -1,10 +1,12 @@
 import { NextResponse } from 'next/server';
-import { accept, log, shared } from '@/lib/te';
+import { accept, log, sealReply, shared } from '@/lib/te';
 import { activateKillSwitch, killSwitchStatus } from '@/lib/dhanBot';
 import { MAX_PER_DAY, place, squareOff, status, type BotOrder } from '@/lib/bot';
 import { addStop, book, cancelOne, clearAll, flatten, moveOrder } from '@/lib/symbolOrders';
 import { ensureStream } from '@/lib/orderStream';
-import { dangers } from '@/lib/danger';
+import { dangers, dismissDanger } from '@/lib/danger';
+import { autoLogin, autoLoginOn, setAutoLogin, todaysToken } from '@/lib/autoLogin';
+import { notify } from '@/lib/notify';
 import { syncPairs } from '@/lib/slmStops';
 
 export const dynamic = 'force-dynamic';
@@ -14,7 +16,12 @@ export const dynamic = 'force-dynamic';
  *   ping       the server is up (and the secret matches)
  *   place      { orders }: shorts as super orders (stop + target with the entry), with the guards in src/lib/bot.ts
  *   status     the bot's orders today and their positions
- *   danger     what only he can fix now (a position with no stop…): from memory, no Dhan call; { check: true } reads Dhan first
+ *   danger     what only he can fix now (a position with no stop…): from memory, no Dhan call; { check: true } reads Dhan first;
+ *              { dismiss: '<securityId>:<kind>' }: he fixed it himself, so it is not shown or sent to his phone again today
+ * (23 Dec 2026) Without a Dhan token, for tradereye's server:
+ *   token      today's Dhan token from the 08:45 auto-login (src/lib/autoLogin.ts); { login: true } logs in now if there is none
+ *   automation { autoLogin }: the auto-login switch, from tradereye's Automation switches
+ *   notify     { title, message, urgent? }: a phone alert (ntfy) for tradereye's server jobs
  *   squareoff  close every bot position now
  *   killstatus Dhan's kill switch as Dhan reports it
  *   killswitch turn Dhan's kill switch on (Dhan's own answer on failure), then report it as Dhan reports it
@@ -31,8 +38,16 @@ export const dynamic = 'force-dynamic';
  * The token is kept in memory only (for the 15:15 square-off), never written anywhere or logged.
  */
 export async function POST(req: Request) {
-  const m = accept<{ action: string; token: string; orders?: BotOrder[]; securityId?: string; id?: string; price?: number; stop?: number; target?: number; tick?: number; check?: boolean }>(await req.json().catch(() => null));
+  const m = accept<{ action: string; token: string; orders?: BotOrder[]; securityId?: string; id?: string; price?: number; stop?: number; target?: number; tick?: number; check?: boolean; dismiss?: string; login?: boolean; autoLogin?: boolean; title?: string; message?: string; urgent?: boolean }>(await req.json().catch(() => null));
   if (typeof m === 'string') { log(`refused a call: ${m}`); return NextResponse.json({ error: `refused: ${m}` }, { status: 401 }); }
+  if (m.action === 'token') {
+    let t = todaysToken();
+    if (!t && m.login && autoLoginOn()) { await autoLogin('asked by tradereye'); t = todaysToken(); }
+    // sealed: the token must not cross plain HTTP readable
+    return NextResponse.json({ sealed: sealReply(process.env.TE_SHARED_SECRET!, t ? { token: t.token, expMs: t.expMs, at: t.at } : { token: null, autoLogin: autoLoginOn(), configured: !!process.env.DHAN_TOTP_SECRET }) });
+  }
+  if (m.action === 'automation') { if (typeof m.autoLogin === 'boolean') setAutoLogin(m.autoLogin); return NextResponse.json({ autoLogin: autoLoginOn() }); }
+  if (m.action === 'notify') { notify(String(m.title ?? 'tradereye').slice(0, 120), String(m.message ?? '').slice(0, 1000), !!m.urgent); return NextResponse.json({ ok: true }); }
   if (!m.token) return NextResponse.json({ error: 'no Dhan token' }, { status: 400 });
   shared.token = m.token; shared.tokenAt = Date.now();
   ensureStream(); // Dhan's order stream (SL-M stops and their one-cancels-the-other)
@@ -41,7 +56,7 @@ export async function POST(req: Request) {
       case 'ping': return NextResponse.json({ ok: true, now: Date.now(), maxPerDay: MAX_PER_DAY });
       case 'place': return NextResponse.json({ placed: await place(m.token, Array.isArray(m.orders) ? m.orders : []) });
       case 'status': return NextResponse.json(await status(m.token));
-      case 'danger': { if (m.check) await syncPairs(m.token); return NextResponse.json({ danger: dangers() }); }
+      case 'danger': { if (m.dismiss) dismissDanger(String(m.dismiss)); if (m.check) await syncPairs(m.token); return NextResponse.json({ danger: dangers() }); }
       case 'squareoff': return NextResponse.json(await squareOff(m.token, 'asked by tradereye'));
       case 'book': case 'clearall': case 'flatten': case 'move': case 'cancel': case 'addstop': {
         const sid = String(m.securityId ?? '');
