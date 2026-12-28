@@ -94,6 +94,13 @@ export function keepToken(token: string, now = Date.now()) {
   writeSaved({ ...readSaved(), token, date: ist(now).date, at: now });
 }
 
+/** a token Dhan refused: never handed out again, from memory or the saved file */
+export function forgetToken(token: string) {
+  if (shared.token === token) shared.token = null;
+  const s = readSaved();
+  if (s.token === token) writeSaved({ ...s, token: undefined });
+}
+
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 let busy = false;
 /** the day's login: 3 tries, each in a new 30 s TOTP window; he is told if all fail */
