@@ -1,11 +1,12 @@
 import { NextResponse } from 'next/server';
-import { accept, log, sealReply, shared } from '@/lib/te';
+import { accept, log, sealReply } from '@/lib/te';
 import { activateKillSwitch, killSwitchStatus } from '@/lib/dhanBot';
 import { MAX_PER_DAY, place, squareOff, status, type BotOrder } from '@/lib/bot';
 import { addStop, book, cancelOne, clearAll, flatten, moveOrder } from '@/lib/symbolOrders';
 import { ensureStream } from '@/lib/orderStream';
 import { dangers, dismissDanger } from '@/lib/danger';
 import { autoLogin, autoLoginOn, setAutoLogin, todaysToken } from '@/lib/autoLogin';
+import { replaceRefused, tokenFor } from '@/lib/tokens';
 import { notify } from '@/lib/notify';
 import { syncPairs } from '@/lib/slmStops';
 
@@ -19,7 +20,8 @@ export const dynamic = 'force-dynamic';
  *   danger     what only he can fix now (a position with no stop…): from memory, no Dhan call; { check: true } reads Dhan first;
  *              { dismiss: '<securityId>:<kind>' }: he fixed it himself, so it is not shown or sent to his phone again today
  * (23 Dec 2026) Without a Dhan token, for tradereye's server:
- *   token      today's Dhan token from the 08:45 auto-login (src/lib/autoLogin.ts); { login: true } logs in now if there is none
+ *   token      today's Dhan token from the 08:45 auto-login (src/lib/autoLogin.ts); { login: true } logs in now if there is none;
+ *              { refused } a token Dhan no longer takes: checked here, and a new login if it is the one kept
  *   automation { autoLogin }: the auto-login switch, from tradereye's Automation switches
  *   notify     { title, message, urgent? }: a phone alert (ntfy) for tradereye's server jobs
  *   squareoff  close every bot position now
@@ -38,9 +40,10 @@ export const dynamic = 'force-dynamic';
  * The token is kept in memory only (for the 15:15 square-off), never written anywhere or logged.
  */
 export async function POST(req: Request) {
-  const m = accept<{ action: string; token: string; orders?: BotOrder[]; securityId?: string; id?: string; price?: number; stop?: number; target?: number; tick?: number; check?: boolean; dismiss?: string; login?: boolean; autoLogin?: boolean; title?: string; message?: string; urgent?: boolean }>(await req.json().catch(() => null));
+  const m = accept<{ action: string; token: string; orders?: BotOrder[]; securityId?: string; id?: string; price?: number; stop?: number; target?: number; tick?: number; check?: boolean; dismiss?: string; login?: boolean; refused?: string; autoLogin?: boolean; title?: string; message?: string; urgent?: boolean }>(await req.json().catch(() => null));
   if (typeof m === 'string') { log(`refused a call: ${m}`); return NextResponse.json({ error: `refused: ${m}` }, { status: 401 }); }
   if (m.action === 'token') {
+    if (m.refused) await replaceRefused(String(m.refused), autoLoginOn() && !!process.env.DHAN_TOTP_SECRET);
     let t = todaysToken();
     if (!t && m.login && autoLoginOn()) { await autoLogin('asked by tradereye'); t = todaysToken(); }
     // sealed: the token must not cross plain HTTP readable
@@ -49,7 +52,8 @@ export async function POST(req: Request) {
   if (m.action === 'automation') { if (typeof m.autoLogin === 'boolean') setAutoLogin(m.autoLogin); return NextResponse.json({ autoLogin: autoLoginOn() }); }
   if (m.action === 'notify') { notify(String(m.title ?? 'tradereye').slice(0, 120), String(m.message ?? '').slice(0, 1000), !!m.urgent); return NextResponse.json({ ok: true }); }
   if (!m.token) return NextResponse.json({ error: 'no Dhan token' }, { status: 400 });
-  shared.token = m.token; shared.tokenAt = Date.now();
+  // the token that works, not simply the last one sent (src/lib/tokens.ts)
+  m.token = await tokenFor(m.token, ['place', 'flatten', 'squareoff', 'addstop', 'move', 'cancel', 'clearall'].includes(m.action));
   ensureStream(); // Dhan's order stream (SL-M stops and their one-cancels-the-other)
   try {
     switch (m.action) {

@@ -54,6 +54,13 @@ async function send<T>(token: string, method: string, path: string, body?: unkno
   return j as T;
 }
 
+export type Check = 'ok' | 'bad' | 'unknown';
+/** does Dhan still take this token (its profile: not an order call, so it uses none of the order limit) */
+export async function checkToken(token: string): Promise<Check> {
+  try { await Promise.race([send(token, 'GET', '/profile'), sleep(3000).then(() => { throw new Error('slow'); })]); return 'ok'; }
+  catch (e) { return e instanceof DhanBotError && (e.status === 401 || /DH-901|invalid.?token|invalid_authentication|token.*expired/i.test(e.message)) ? 'bad' : 'unknown'; }
+}
+
 /** the Dhan client id inside the token (or DHAN_CLIENT_ID) */
 export function clientIdOf(token: string): string {
   if (process.env.DHAN_CLIENT_ID) return process.env.DHAN_CLIENT_ID;

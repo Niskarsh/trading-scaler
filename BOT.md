@@ -122,6 +122,10 @@ The time is worked out from UTC + 5:30, so the machine's own time zone does not 
 - The TOTP secret: Dhan web → My Profile → Access DhanHQ APIs → TOTP. Dhan shows the secret (the text under the QR
   code) only while setting TOTP up. If you did not save it, turn TOTP off and set it up again, save the text, and scan
   the new QR code into your phone's authenticator too (the old one stops working).
+- **Which token is used** (28 Dec 2026, `src/lib/tokens.ts`): the one that works stays, whatever a page sends. Before this
+  the last one sent won, so a page left open with a dead token could replace the good one that the stops and the
+  square-off use. When tradereye's server job says Dhan refused the kept token, it is checked here and, if so, this
+  server logs in again (at most once in 5 minutes, and only with the auto-login switch on).
 - If the login fails 3 times (31 s apart) your phone gets an ntfy alert "Dhan auto-login failed": log in by hand.
 - It can be switched off from tradereye → Algo Live → Automation switches → Dhan auto-login (action `automation`).
 - "I added it myself" on tradereye's NO STOP warning calls action `danger` with `dismiss: "<securityId>:<kind>"`:
